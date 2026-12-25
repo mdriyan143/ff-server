@@ -1,0 +1,81 @@
+import { Router, Response, NextFunction } from 'express';
+import { z } from 'zod';
+import { authenticate, AuthenticatedRequest } from '../../middleware/auth';
+import { validateBody } from '../../middleware/validate';
+import { UserProfile } from '../../models/UserProfile';
+import { Registration } from '../../models/Registration';
+import { ensureWallet } from '../../services/walletService';
+
+const router = Router();
+
+const updateProfileSchema = z.object({
+  fullName: z.string().max(80).optional(),
+  inGameName: z.string().min(2).max(40).optional(),
+  freeFireUid: z.string().regex(/^[0-9]{6,15}$/).optional(),
+  phone: z.string().max(20).optional(),
+  bio: z.string().max(300).optional(),
+  avatarUrl: z.string().url().optional().or(z.literal('')),
+});
+
+router.get('/profile', authenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const profile = await UserProfile.findOne({ userId: req.user!.id });
+    res.json({ success: true, data: profile });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch(
+  '/profile',
+  authenticate,
+  validateBody(updateProfileSchema),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const profile = await UserProfile.findOneAndUpdate(
+        { userId: req.user!.id },
+        { $set: req.body },
+        { new: true, upsert: true }
+      );
+      res.json({ success: true, data: profile });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get('/dashboard', authenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    const [profile, wallet, registrations] = await Promise.all([
+      UserProfile.findOne({ userId: req.user!.id }),
+      ensureWallet(req.user!.id),
+      Registration.find({ userId: req.user!.id })
+        .populate('tournamentId', 'title slug bannerUrl tournamentType gameModeCode status startsAt')
+        .populate('matchId', 'title scheduledAt status credentialReleaseTime map')
+        .populate('lobbyId', 'name code')
+        .sort({ createdAt: -1 })
+        .limit(20),
+    ]);
+
+    res.json({
+      success: true,
+      data: { profile, wallet, registrations },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/top-players', async (_req, res: Response, next: NextFunction) => {
+  try {
+    const profiles = await UserProfile.find()
+      .populate('userId', 'username isVerified')
+      .sort({ 'stats.totalPoints': -1, 'stats.totalKills': -1 })
+      .limit(50);
+    res.json({ success: true, data: profiles });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;
