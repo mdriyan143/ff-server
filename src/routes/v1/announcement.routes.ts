@@ -12,6 +12,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const filter: Record<string, unknown> = { isPublished: true };
     if (req.query.tournamentId) filter.tournamentId = req.query.tournamentId;
+    if (req.query.matchId) filter.matchId = req.query.matchId;
     if (req.query.scope) filter.scope = req.query.scope;
 
     const items = await Announcement.find(filter)

@@ -36,7 +36,7 @@ export async function supportsTransactions(): Promise<boolean> {
     const admin = mongoose.connection.db?.admin();
     if (!admin) return false;
     const info = await admin.command({ hello: 1 });
-    return Boolean(info.setName);
+    return Boolean(info.setName) || info.msg === 'isdbgrid';
   } catch {
     return false;
   }

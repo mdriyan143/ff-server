@@ -34,7 +34,11 @@ export async function releaseExpiredReservations(matchId?: string): Promise<numb
     .filter((id): id is mongoose.Types.ObjectId => Boolean(id));
 
   await Slot.updateMany(
-    { _id: { $in: expiredSlots.map((s) => s._id) } },
+    {
+      _id: { $in: expiredSlots.map((s) => s._id) },
+      status: 'reserved',
+      reservedUntil: { $lt: now },
+    },
     {
       $set: { status: 'available' },
       $unset: { registrationId: '', reservedUntil: '' },

@@ -1,12 +1,17 @@
 import http from 'http';
 import { createApp } from './app';
-import { connectDB } from './config/db';
+import { connectDB, supportsTransactions } from './config/db';
 import { env } from './config/env';
 import { initSocketIO } from './services/socketService';
 import { seedDatabaseIfEmpty } from './scripts/seedData';
 
 async function start() {
   await connectDB();
+
+  // Without transactions, concurrent requests can pay or refund the same money twice
+  if (env.NODE_ENV === 'production' && !(await supportsTransactions())) {
+    throw new Error('Production requires a MongoDB replica set or Atlas cluster (transactions)');
+  }
 
   if (env.USE_IN_MEMORY_DB) {
     await seedDatabaseIfEmpty();

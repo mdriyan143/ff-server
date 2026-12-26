@@ -10,13 +10,19 @@ import { Registration } from '../../models/Registration';
 import { authenticate, AuthenticatedRequest, optionalAuthenticate } from '../../middleware/auth';
 import { requireTournamentManager } from '../../middleware/rbac';
 import { validateBody } from '../../middleware/validate';
-import { AppError, NotFoundError } from '../../utils/errors';
+import { AppError, ConflictError, NotFoundError } from '../../utils/errors';
 import { createLobbiesAndSlots, getMatchSlotSummary, claimSlotAtomically } from '../../services/slotService';
 import { recordAdminAction } from '../../services/auditService';
 import { runInTransaction } from '../../utils/transactions';
 import { getTournamentStandings } from '../../services/scoringService';
+import { cancelMatchRegistrations } from '../../services/registrationService';
+import { escapeRegex } from '../../utils/regex';
 
 const router = Router();
+
+const HIDDEN_STATUSES = ['draft', 'archived'];
+const isStaff = (req: AuthenticatedRequest) =>
+  ['moderator', 'tournament_manager', 'super_admin'].includes(req.user?.role ?? '');
 
 const prizeAllocationSchema = z.object({
   position: z.number().int().min(1),
@@ -104,10 +110,11 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response, next: 
     } = req.query as Record<string, string | undefined>;
 
     const filter: Record<string, unknown> = {};
-    if (status) {
+    const staff = isStaff(req as AuthenticatedRequest);
+    if (status && (staff || !HIDDEN_STATUSES.includes(status))) {
       filter.status = status;
-    } else {
-      filter.status = { $nin: ['draft', 'archived'] };
+    } else if (!(staff && req.query.includeAll === 'true')) {
+      filter.status = { $nin: HIDDEN_STATUSES };
     }
     if (type) filter.tournamentType = type;
     if (mode) filter.gameModeCode = mode;
@@ -115,7 +122,7 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response, next: 
     if (isFree === 'false') filter.entryFee = { $gt: 0 };
     if (featured === 'true') filter.isFeatured = true;
     if (search) {
-      filter.title = { $regex: search, $options: 'i' };
+      filter.title = { $regex: escapeRegex(search.slice(0, 60)), $options: 'i' };
     }
 
     const pageNum = Math.max(1, Number(page) || 1);
@@ -157,15 +164,20 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response, next: 
   }
 });
 
-router.get('/:idOrSlug', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/:idOrSlug', optionalAuthenticate, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const idOrSlug = String(req.params.idOrSlug);
-    const isObjId = mongoose.Types.ObjectId.isValid(idOrSlug);
+    const isObjId = /^[a-f0-9]{24}$/i.test(idOrSlug);
     const tournament = await Tournament.findOne(
       isObjId ? { _id: idOrSlug } : { slug: idOrSlug }
     ).populate('gameModeId');
 
-    if (!tournament) throw new NotFoundError('Tournament not found');
+    if (
+      !tournament ||
+      (HIDDEN_STATUSES.includes(tournament.status) && !isStaff(req as AuthenticatedRequest))
+    ) {
+      throw new NotFoundError('Tournament not found');
+    }
 
     const stages = await TournamentStage.find({ tournamentId: tournament._id }).sort({
       order: 1,
@@ -421,14 +433,35 @@ router.post(
       const tournament = await Tournament.findById(req.params.id);
       if (!tournament) throw new NotFoundError('Tournament not found');
 
+      if (tournament.status === 'cancelled' && !['cancelled', 'archived'].includes(req.body.status)) {
+        throw new AppError('A cancelled tournament cannot be reopened', 400, 'INVALID_STATE');
+      }
+
       tournament.status = req.body.status;
       await tournament.save();
 
       if (req.body.status === 'registration_open') {
+        // Only the first stage opens to the public; later stages are filled by advancing
+        const firstStage = await TournamentStage.findOne({ tournamentId: tournament._id }).sort({
+          order: 1,
+        });
         await Match.updateMany(
-          { tournamentId: tournament._id, status: 'scheduled' },
+          { tournamentId: tournament._id, stageId: firstStage?._id, status: 'scheduled' },
           { $set: { status: 'registration_open' } }
         );
+      }
+
+      if (req.body.status === 'cancelled') {
+        const matches = await Match.find({
+          tournamentId: tournament._id,
+          payoutsProcessed: { $ne: true },
+          status: { $ne: 'completed' },
+        });
+        for (const match of matches) {
+          match.status = 'cancelled';
+          await match.save();
+          await cancelMatchRegistrations(match._id.toString(), req.user!.id);
+        }
       }
 
       await recordAdminAction({
@@ -473,12 +506,22 @@ router.post(
 
       const sourceRegs = await Registration.find({
         _id: { $in: registrationIds.map((id) => new mongoose.Types.ObjectId(id)) },
+        tournamentId: targetMatch.tournamentId,
         stageId: new mongoose.Types.ObjectId(String(req.params.stageId)),
         status: { $in: ['confirmed', 'checked_in'] },
       });
 
       if (sourceRegs.length === 0) {
         throw new AppError('No eligible registrations found to advance', 400, 'NO_ELIGIBLE_REGS');
+      }
+
+      const alreadyThere = await Registration.exists({
+        matchId: targetMatch._id,
+        status: { $nin: ['cancelled', 'expired', 'rejected'] },
+        userId: { $in: sourceRegs.map((r) => r.userId) },
+      });
+      if (alreadyThere || String(targetMatch.stageId) === String(req.params.stageId)) {
+        throw new ConflictError('These participants are already in the target match');
       }
 
       const advancedRegs = await runInTransaction(async (session) => {

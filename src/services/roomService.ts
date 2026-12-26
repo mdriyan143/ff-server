@@ -49,7 +49,7 @@ export async function publishRoomDetails(params: {
       type: 'room_details',
       title: 'Room Details Available',
       message: `Room credentials for ${match.title} are scheduled for release at ${match.credentialReleaseTime.toISOString()}.`,
-      link: `/dashboard/matches/${match._id.toString()}`,
+      link: '/dashboard',
     }
   );
 
@@ -88,7 +88,10 @@ export async function getAuthorizedRoomDetails(params: {
   if (!isStaff) {
     const registration = await Registration.findOne({
       matchId: match._id,
-      userId: new mongoose.Types.ObjectId(params.userId),
+      $or: [
+        { userId: new mongoose.Types.ObjectId(params.userId) },
+        { 'participants.userId': new mongoose.Types.ObjectId(params.userId) },
+      ],
       status: { $in: ['confirmed', 'checked_in'] },
     }).populate('lobbyId', 'name');
 

@@ -65,6 +65,14 @@ paymentSchema.index(
     },
   }
 );
+// One gateway transaction can be credited only once, whatever provider label was chosen
+paymentSchema.index(
+  { gatewayTransactionId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'verified', gatewayTransactionId: { $type: 'string' } },
+  }
+);
 paymentSchema.index({ userId: 1, createdAt: -1 });
 paymentSchema.index({ status: 1 });
 

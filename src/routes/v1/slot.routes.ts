@@ -20,7 +20,7 @@ router.get('/match/:matchId', async (req: Request, res: Response, next: NextFunc
     const [lobbies, slots] = await Promise.all([
       Lobby.find({ matchId: req.params.matchId }).sort({ code: 1 }),
       Slot.find({ matchId: req.params.matchId })
-        .populate('registrationId', 'registrationCode teamName participants status')
+        .populate('registrationId', 'teamName participants.inGameName status')
         .sort({ lobbyId: 1, slotNumber: 1 }),
     ]);
 

@@ -6,8 +6,8 @@ import { validateBody } from '../../middleware/validate';
 import { Payment } from '../../models/Payment';
 import { Registration } from '../../models/Registration';
 import { AppError, NotFoundError } from '../../utils/errors';
-import { confirmPendingPaymentRegistration } from '../../services/registrationService';
-import { creditWallet } from '../../services/walletService';
+import { settlePayment, assertTransactionIdUnused } from '../../services/paymentService';
+import { env } from '../../config/env';
 
 const router = Router();
 
@@ -18,7 +18,7 @@ router.post(
     z.object({
       registrationId: z.string(),
       provider: z.enum(['sslcommerz', 'bkash', 'nagad', 'manual_bkash', 'manual_nagad']),
-      gatewayTransactionId: z.string().optional(),
+      gatewayTransactionId: z.string().trim().toUpperCase().min(4).max(60).optional(),
       senderPhone: z.string().optional(),
     })
   ),
@@ -36,6 +36,8 @@ router.post(
 
       const t = reg.tournamentId as unknown as { entryFee: number; entryFeeUnit: string; teamSize: number };
       const amount = t.entryFeeUnit === 'team' ? t.entryFee : t.entryFee * t.teamSize;
+
+      if (gatewayTransactionId) await assertTransactionIdUnused(gatewayTransactionId);
 
       const payment = await Payment.create({
         userId: req.user!.id,
@@ -58,55 +60,49 @@ router.post(
   }
 );
 
-// Server-side gateway callback verification (e.g., SSLCommerz IPN / bKash webhook)
-router.post('/verify-callback', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { paymentId, gatewayTransactionId, status } = req.body as {
-      paymentId: string;
-      gatewayTransactionId: string;
-      status: 'VALID' | 'FAILED';
-    };
-
-    const payment = await Payment.findById(paymentId);
-    if (!payment) throw new NotFoundError('Payment record not found');
-    if (payment.status === 'verified') {
-      return res.json({ success: true, data: payment, message: 'Already verified' });
-    }
-
-    if (status !== 'VALID') {
-      payment.status = 'failed';
-      await payment.save();
-      return res.json({ success: true, data: payment });
-    }
-
-    payment.status = 'verified';
-    payment.gatewayTransactionId = gatewayTransactionId;
-    payment.verifiedAt = new Date();
-    await payment.save();
-
-    if (payment.purpose === 'tournament_entry' && payment.referenceId) {
-      await confirmPendingPaymentRegistration(
-        payment.referenceId.toString(),
-        payment._id.toString(),
-        payment.amount
-      );
-    } else if (payment.purpose === 'wallet_deposit') {
-      await creditWallet({
-        userId: payment.userId.toString(),
-        amount: payment.amount,
-        type: 'deposit',
-        idempotencyKey: `deposit:${payment._id.toString()}`,
-        description: `Verified deposit via ${payment.provider}`,
-        referenceType: 'Payment',
-        referenceId: payment._id.toString(),
-      });
-    }
-
-    res.json({ success: true, data: payment });
-  } catch (err) {
-    next(err);
+// Server-side gateway callback (e.g. relayed SSLCommerz IPN / bKash webhook).
+// Never callable by players: requires the shared secret in the x-callback-secret header.
+function requireCallbackSecret(req: Request, _res: Response, next: NextFunction): void {
+  if (env.PAYMENT_CALLBACK_SECRET.length < 16) {
+    return next(new AppError('Gateway callback is not configured', 503, 'CALLBACK_DISABLED'));
   }
-});
+  const digest = (v: string) => crypto.createHash('sha256').update(v).digest();
+  const given = String(req.headers['x-callback-secret'] || '');
+  if (!crypto.timingSafeEqual(digest(given), digest(env.PAYMENT_CALLBACK_SECRET))) {
+    return next(new AppError('Invalid callback signature', 401, 'UNAUTHORIZED'));
+  }
+  next();
+}
+
+router.post(
+  '/verify-callback',
+  requireCallbackSecret,
+  validateBody(
+    z.object({
+      paymentId: z.string().regex(/^[a-f0-9]{24}$/i),
+      gatewayTransactionId: z.string().trim().toUpperCase().min(4).max(60),
+      status: z.enum(['VALID', 'FAILED']),
+    })
+  ),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { paymentId, gatewayTransactionId, status } = req.body;
+      const existing = await Payment.findById(paymentId);
+      if (!existing) throw new NotFoundError('Payment record not found');
+      if (existing.status === 'verified') {
+        return res.json({ success: true, data: existing, message: 'Already verified' });
+      }
+      const payment = await settlePayment({
+        paymentId,
+        approved: status === 'VALID',
+        gatewayTransactionId,
+      });
+      res.json({ success: true, data: payment });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 router.get('/my', authenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {

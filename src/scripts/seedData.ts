@@ -1,3 +1,4 @@
+import { env } from '../config/env';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { User } from '../models/User';
@@ -112,13 +113,20 @@ export async function seedDefaults() {
 }
 
 export async function seedDatabaseIfEmpty() {
+  if (env.NODE_ENV === 'production') {
+    console.warn('Demo seed skipped: it is not allowed in production.');
+    return;
+  }
   const existingTournaments = await Tournament.countDocuments();
   if (existingTournaments > 0) return;
 
   const { scoring } = await seedDefaults();
 
-  const adminPass = await bcrypt.hash('Admin@FFTourBD2026!', 12);
-  const playerPass = await bcrypt.hash('Player@1234', 12);
+  const adminPassword = env.BOOTSTRAP_ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
+  const playerPassword = crypto.randomBytes(9).toString('base64url');
+  console.log(`Demo seed logins: admin@fftourbd.com / ${adminPassword} ; demo players / ${playerPassword}`);
+  const adminPass = await bcrypt.hash(adminPassword, 12);
+  const playerPass = await bcrypt.hash(playerPassword, 12);
 
   const admin = await User.findOneAndUpdate(
     { email: 'admin@fftourbd.com' },

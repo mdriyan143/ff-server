@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import mongoose from 'mongoose';
+import mongoose, { ClientSession } from 'mongoose';
 import { Match } from '../models/Match';
 import { Tournament } from '../models/Tournament';
 import { Registration, IRegistration, IParticipantSnapshot } from '../models/Registration';
@@ -27,7 +27,6 @@ export interface RegisterMatchInput {
   preferredSlotId?: string;
   preferredLobbyId?: string;
   paymentMethod?: 'wallet' | 'reserve_for_gateway';
-  idempotencyKey?: string;
 }
 
 function generateRegistrationCode(): string {
@@ -101,8 +100,8 @@ export async function registerForMatch(
     finalParticipants = [
       {
         userId: new mongoose.Types.ObjectId(input.userId),
-        inGameName: input.participants?.[0]?.inGameName || profile.inGameName,
-        freeFireUid: input.participants?.[0]?.freeFireUid || profile.freeFireUid,
+        inGameName: profile.inGameName,
+        freeFireUid: profile.freeFireUid,
         role: 'captain',
       },
     ];
@@ -126,7 +125,7 @@ export async function registerForMatch(
       if (input.participants && input.participants.length > 0) {
         finalParticipants = input.participants;
       } else {
-        finalParticipants = members.map((m) => ({
+        finalParticipants = members.filter((m) => m.role !== 'substitute').map((m) => ({
           userId: m.userId,
           inGameName: m.inGameName,
           freeFireUid: m.freeFireUid,
@@ -163,6 +162,28 @@ export async function registerForMatch(
       );
     }
   }
+
+  // A Free Fire UID can only play once per match
+  const uidTaken = await Registration.exists({
+    matchId: match._id,
+    status: { $in: activeStatuses },
+    'participants.freeFireUid': { $in: finalParticipants.map((p) => p.freeFireUid.trim()) },
+  });
+  if (uidTaken) {
+    throw new ConflictError('One of these Free Fire UIDs is already registered for this match');
+  }
+
+  // Link roster entries to accounts so team mates can see the room details
+  const linked = await UserProfile.find({
+    freeFireUid: { $in: finalParticipants.map((p) => p.freeFireUid.trim()) },
+  }).select('userId freeFireUid');
+  const userByUid = new Map(linked.map((p) => [p.freeFireUid, p.userId]));
+  finalParticipants = finalParticipants.map((p) => ({
+    inGameName: p.inGameName,
+    freeFireUid: p.freeFireUid.trim(),
+    role: p.role,
+    userId: userByUid.get(p.freeFireUid.trim()) ?? p.userId,
+  }));
 
   // Prevent manual slot selection unless configured
   const preferredSlotId = tournament.allowManualSlotSelection
@@ -242,8 +263,8 @@ export async function registerForMatch(
 
     if (isPaid) {
       if (isWalletPayment) {
-        const idemKey =
-          input.idempotencyKey || `entry:${match._id.toString()}:${regId.toString()}`;
+        // Server-generated only: a client-chosen key could make a paid entry free
+        const idemKey = `entry:${match._id.toString()}:${regId.toString()}`;
         await debitWallet({
           userId: input.userId,
           amount: totalFee,
@@ -315,41 +336,47 @@ export async function registerForMatch(
   return { registration, slotSummary };
 }
 
+/** Returns null when this payment can no longer be applied to the registration. */
 export async function confirmPendingPaymentRegistration(
   registrationId: string,
   paymentId: string,
-  amountPaid: number
-): Promise<IRegistration> {
-  const reg = await runInTransaction(async (session) => {
-    const registration = await Registration.findById(registrationId).session(session ?? null);
-    if (!registration) throw new NotFoundError('Registration not found');
-    if (registration.status === 'confirmed') return registration;
-    if (registration.status !== 'pending_payment') {
-      throw new AppError(
-        `Registration cannot be confirmed from status '${registration.status}'`,
-        400,
-        'INVALID_REGISTRATION_STATE'
-      );
-    }
+  amountPaid: number,
+  session: ClientSession | null
+): Promise<IRegistration | null> {
+  const registration = await Registration.findById(registrationId).session(session);
+  if (!registration || registration.status !== 'pending_payment') return null;
 
-    await Slot.findOneAndUpdate(
-      { _id: registration.slotId, registrationId: registration._id },
-      { $set: { status: 'booked' }, $unset: { reservedUntil: '' } },
-      { session: session ?? undefined }
-    );
+  const slot = await Slot.findOneAndUpdate(
+    { _id: registration.slotId, registrationId: registration._id },
+    { $set: { status: 'booked' }, $unset: { reservedUntil: '' } },
+    { session: session ?? undefined }
+  );
+  if (!slot) return null;
 
-    registration.status = 'confirmed';
-    registration.paymentStatus = 'paid';
-    registration.entryFeePaid = amountPaid;
-    registration.paymentId = new mongoose.Types.ObjectId(paymentId);
-    registration.reservedUntil = undefined;
-    await registration.save({ session: session ?? undefined });
-    return registration;
-  });
+  const tournament = await Tournament.findById(registration.tournamentId).session(session);
+  registration.status = tournament?.requiresApproval ? 'pending_approval' : 'confirmed';
+  registration.paymentStatus = 'paid';
+  registration.entryFeePaid = amountPaid;
+  registration.paymentId = new mongoose.Types.ObjectId(paymentId);
+  registration.reservedUntil = undefined;
+  await registration.save({ session: session ?? undefined });
+  return registration;
+}
 
-  const summary = await getMatchSlotSummary(reg.matchId.toString());
-  emitToMatch(reg.matchId.toString(), 'match:slots_updated', summary);
-  return reg;
+/** Cancels every live registration of a cancelled match and refunds paid entries. */
+export async function cancelMatchRegistrations(matchId: string, actorId: string): Promise<void> {
+  const registrations = await Registration.find({
+    matchId,
+    status: { $nin: ['cancelled', 'expired', 'rejected'] },
+  }).select('_id');
+  for (const reg of registrations) {
+    await cancelRegistration({
+      registrationId: reg._id.toString(),
+      actorId,
+      isAdmin: true,
+      reason: 'Match cancelled by organizer',
+    });
+  }
 }
 
 export async function cancelRegistration(params: {
@@ -366,7 +393,10 @@ export async function cancelRegistration(params: {
       throw new ForbiddenError('You cannot cancel this registration');
     }
 
-    if (['cancelled', 'expired', 'rejected'].includes(reg.status)) {
+    if (
+      ['cancelled', 'expired', 'rejected'].includes(reg.status) ||
+      (!params.isAdmin && reg.status === 'disqualified')
+    ) {
       throw new AppError('Registration is already inactive', 400, 'ALREADY_CANCELLED');
     }
 
@@ -374,7 +404,7 @@ export async function cancelRegistration(params: {
     if (
       !params.isAdmin &&
       match &&
-      ['room_published', 'live', 'awaiting_results', 'results_published', 'completed'].includes(
+      ['room_published', 'check_in', 'live', 'awaiting_results', 'results_published', 'completed'].includes(
         match.status
       )
     ) {

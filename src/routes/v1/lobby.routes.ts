@@ -47,31 +47,43 @@ router.post(
         const reg = await Registration.findById(registrationId).session(session ?? null);
         if (!reg) throw new NotFoundError('Registration not found');
 
+        if (!reg.slotId || !['pending_payment', 'pending_approval', 'confirmed', 'checked_in'].includes(reg.status)) {
+          throw new AppError('Only active registrations with a slot can be moved', 400, 'INVALID_STATE');
+        }
+
+        const free = {
+          _id: new mongoose.Types.ObjectId(targetSlotId),
+          matchId: reg.matchId,
+          status: { $in: ['available', 'released'] },
+        };
+        if (!(await Slot.exists(free).session(session ?? null))) {
+          throw new ConflictError('Target slot is not available in this match');
+        }
+
+        // Free the old slot first: a registration may only occupy one slot per match
+        const oldSlot = await Slot.findByIdAndUpdate(
+          reg.slotId,
+          { $set: { status: 'available' }, $unset: { registrationId: '', reservedUntil: '' } },
+          { session: session ?? undefined }
+        );
+
+        const status =
+          reg.status === 'checked_in' ? 'checked_in' : reg.status === 'pending_payment' ? 'reserved' : 'booked';
         const targetSlot = await Slot.findOneAndUpdate(
-          {
-            _id: new mongoose.Types.ObjectId(targetSlotId),
-            matchId: reg.matchId,
-            status: { $in: ['available', 'released'] },
-          },
+          free,
           {
             $set: {
-              status: reg.status === 'checked_in' ? 'checked_in' : 'booked',
+              status,
               registrationId: reg._id,
+              ...(status === 'reserved' && oldSlot?.reservedUntil
+                ? { reservedUntil: oldSlot.reservedUntil }
+                : {}),
             },
           },
           { new: true, session: session ?? undefined }
         );
-
         if (!targetSlot) {
           throw new ConflictError('Target slot is not available in this match');
-        }
-
-        if (reg.slotId) {
-          await Slot.findByIdAndUpdate(
-            reg.slotId,
-            { $set: { status: 'available' }, $unset: { registrationId: '', reservedUntil: '' } },
-            { session: session ?? undefined }
-          );
         }
 
         reg.lobbyId = targetSlot.lobbyId;

@@ -154,7 +154,7 @@ router.post(
           action === 'paid'
             ? `Your withdrawal of BDT ${withdrawal.amount} via ${withdrawal.method} has been paid.`
             : `Your withdrawal of BDT ${withdrawal.amount} was rejected and refunded to your wallet.`,
-        link: '/dashboard/wallet',
+        link: '/dashboard?tab=wallet',
       });
 
       res.json({ success: true, data: withdrawal });

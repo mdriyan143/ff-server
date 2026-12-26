@@ -108,14 +108,12 @@ router.post(
       const { inGameName, freeFireUid, role } = req.body as z.infer<typeof addMemberSchema>;
       const linkedProfile = await UserProfile.findOne({ freeFireUid });
 
-      const member = await TeamMember.create({
-        teamId: team._id,
-        userId: linkedProfile?.userId,
-        inGameName,
-        freeFireUid,
-        role,
-        status: 'active',
-      });
+      // Upsert so a previously removed member can be added again
+      const member = await TeamMember.findOneAndUpdate(
+        { teamId: team._id, freeFireUid, status: { $ne: 'active' } },
+        { $set: { userId: linkedProfile?.userId, inGameName, role, status: 'active' } },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
 
       res.status(201).json({ success: true, data: member });
     } catch (err) {
@@ -175,14 +173,18 @@ router.post(
         throw new AppError('Team is full', 400, 'TEAM_FULL');
       }
 
-      const member = await TeamMember.create({
-        teamId: team._id,
-        userId: req.user!.id,
-        inGameName: profile.inGameName,
-        freeFireUid: profile.freeFireUid,
-        role: 'player',
-        status: 'active',
-      });
+      const member = await TeamMember.findOneAndUpdate(
+        { teamId: team._id, freeFireUid: profile.freeFireUid, status: { $ne: 'active' } },
+        {
+          $set: {
+            userId: req.user!.id,
+            inGameName: profile.inGameName,
+            role: 'player',
+            status: 'active',
+          },
+        },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
 
       res.status(201).json({ success: true, data: { team, member } });
     } catch (err) {

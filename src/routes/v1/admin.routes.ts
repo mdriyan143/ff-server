@@ -24,7 +24,8 @@ import { PlatformSetting } from '../../models/PlatformSetting';
 import { SupportTicket } from '../../models/SupportTicket';
 import { creditWallet, debitWallet } from '../../services/walletService';
 import { recordAdminAction } from '../../services/auditService';
-import { createNotification } from '../../services/notificationService';
+import { settlePayment } from '../../services/paymentService';
+import { escapeRegex } from '../../utils/regex';
 import { NotFoundError, AppError } from '../../utils/errors';
 
 const router = Router();
@@ -100,7 +101,7 @@ router.get('/overview', async (_req: AuthenticatedRequest, res: Response, next: 
 
 router.get('/users', requireModerator, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {
-    const search = (req.query.search as string) || '';
+    const search = escapeRegex(String(req.query.search || '').slice(0, 60));
     const filter = search
       ? {
           $or: [
@@ -145,7 +146,8 @@ router.patch(
       const { reason, ...updates } = req.body;
       const user = await User.findByIdAndUpdate(
         req.params.id,
-        { $set: updates },
+        // Suspending or banning also ends the user's sessions
+        { $set: updates.status && updates.status !== 'active' ? { ...updates, refreshTokenHashes: [] } : updates },
         { new: true }
       );
       if (!user) throw new NotFoundError('User not found');
@@ -185,49 +187,11 @@ router.post(
   validateBody(z.object({ action: z.enum(['verify', 'reject']), note: z.string().optional() })),
   async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
-      const payment = await Payment.findById(req.params.id);
-      if (!payment) throw new NotFoundError('Payment not found');
-      if (payment.status !== 'pending') {
-        throw new AppError('Payment is already processed', 400, 'ALREADY_PROCESSED');
-      }
-
-      if (req.body.action === 'verify') {
-        payment.status = 'verified';
-        payment.verifiedBy = req.user!.id as unknown as typeof payment.verifiedBy;
-        payment.verifiedAt = new Date();
-        await payment.save();
-
-        if (payment.purpose === 'wallet_deposit') {
-          await creditWallet({
-            userId: payment.userId.toString(),
-            amount: payment.amount,
-            type: 'deposit',
-            idempotencyKey: `deposit:${payment._id.toString()}`,
-            description: `Approved ${payment.provider} deposit (Ref: ${payment.gatewayTransactionId || payment._id})`,
-            referenceType: 'Payment',
-            referenceId: payment._id.toString(),
-            actorId: req.user!.id,
-          });
-        }
-
-        await createNotification({
-          userId: payment.userId.toString(),
-          type: 'payment',
-          title: 'Deposit Verified',
-          message: `BDT ${payment.amount} has been credited to your wallet.`,
-          link: '/dashboard/wallet',
-        });
-      } else {
-        payment.status = 'failed';
-        await payment.save();
-        await createNotification({
-          userId: payment.userId.toString(),
-          type: 'payment',
-          title: 'Deposit Rejected',
-          message: `Your deposit of BDT ${payment.amount} could not be verified.`,
-          link: '/dashboard/wallet',
-        });
-      }
+      const payment = await settlePayment({
+        paymentId: String(req.params.id),
+        approved: req.body.action === 'verify',
+        verifiedBy: req.user!.id,
+      });
 
       await recordAdminAction({
         actorId: req.user!.id,
@@ -278,7 +242,7 @@ router.post(
               userId,
               amount,
               type: 'admin_adjustment',
-              idempotencyKey,
+              idempotencyKey: `adjust:${idempotencyKey}`,
               description: `Admin adjustment: ${reason}`,
               actorId: req.user!.id,
             })
@@ -286,7 +250,7 @@ router.post(
               userId,
               amount,
               type: 'admin_adjustment',
-              idempotencyKey,
+              idempotencyKey: `adjust:${idempotencyKey}`,
               description: `Admin adjustment: ${reason}`,
               actorId: req.user!.id,
             });

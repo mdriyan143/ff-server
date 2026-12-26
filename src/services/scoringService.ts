@@ -74,6 +74,13 @@ export async function previewOrSaveDraftResults(params: {
   const tournament = await Tournament.findById(match.tournamentId);
   if (!tournament) throw new NotFoundError('Tournament not found');
 
+  if (match.status === 'cancelled') {
+    throw new AppError('This match was cancelled', 400, 'MATCH_CANCELLED');
+  }
+  if (params.mvpRegistrationId && !params.entries.some((e) => e.registrationId === params.mvpRegistrationId)) {
+    throw new AppError('MVP must be one of the ranked participants', 400, 'INVALID_PARTICIPANT');
+  }
+
   // Validate no duplicate registrationIds or duplicate non-DQ ranks
   const regIds = params.entries.map((e) => e.registrationId);
   if (new Set(regIds).size !== regIds.length) {
@@ -132,6 +139,9 @@ export async function previewOrSaveDraftResults(params: {
   }
 
   let existing = await MatchResult.findOne({ matchId: match._id });
+  if (existing?.status === 'published') {
+    throw new AppError('Results are already published and cannot be edited', 400, 'RESULTS_LOCKED');
+  }
   if (existing) {
     existing.entries = computedEntries;
     existing.mvpRegistrationId = params.mvpRegistrationId

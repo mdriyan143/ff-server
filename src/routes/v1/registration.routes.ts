@@ -29,7 +29,6 @@ const registerSchema = z.object({
   preferredSlotId: z.string().optional(),
   preferredLobbyId: z.string().optional(),
   paymentMethod: z.enum(['wallet', 'reserve_for_gateway']).optional(),
-  idempotencyKey: z.string().optional(),
 });
 
 router.post(

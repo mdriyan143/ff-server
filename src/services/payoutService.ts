@@ -19,6 +19,7 @@ export async function publishResultsAndPayout(params: {
   let payoutsCreated = 0;
 
   const result = await runInTransaction(async (session) => {
+    payoutsCreated = 0; // the transaction callback can be retried
     const match = await Match.findById(params.matchId).session(session ?? null);
     if (!match) throw new NotFoundError('Match not found');
 
@@ -31,6 +32,28 @@ export async function publishResultsAndPayout(params: {
         400,
         'NO_DRAFT_RESULTS'
       );
+    }
+
+    if (match.status === 'cancelled') {
+      throw new AppError('This match was cancelled', 400, 'MATCH_CANCELLED');
+    }
+
+    // Stats count every ranked player once, not only prize winners
+    if (matchResult.status !== 'published') {
+      for (const entry of matchResult.entries) {
+        await UserProfile.findOneAndUpdate(
+          { userId: entry.userId },
+          {
+            $inc: {
+              'stats.matchesPlayed': 1,
+              'stats.wins': entry.isBooyah ? 1 : 0,
+              'stats.totalKills': entry.isDisqualified ? 0 : entry.kills,
+              'stats.totalPoints': entry.totalPoints,
+            },
+          },
+          { session: session ?? undefined }
+        );
+      }
     }
 
     matchResult.status = 'published';
@@ -85,15 +108,7 @@ export async function publishResultsAndPayout(params: {
 
         await UserProfile.findOneAndUpdate(
           { userId: entry.userId },
-          {
-            $inc: {
-              'stats.matchesPlayed': 1,
-              'stats.wins': entry.isBooyah ? 1 : 0,
-              'stats.totalKills': entry.kills,
-              'stats.totalPoints': entry.totalPoints,
-              'stats.totalPrizeWon': entry.prizeAmount,
-            },
-          },
+          { $inc: { 'stats.totalPrizeWon': entry.prizeAmount } },
           { session: session ?? undefined }
         );
 
@@ -142,6 +157,11 @@ export async function publishResultsAndPayout(params: {
               ],
               { session: session ?? undefined }
             );
+            await UserProfile.findOneAndUpdate(
+              { userId: mvpEntry.userId },
+              { $inc: { 'stats.totalPrizeWon': matchResult.mvpPrizeAmount } },
+              { session: session ?? undefined }
+            );
             payoutsCreated += 1;
           }
         }
@@ -164,12 +184,17 @@ export async function publishResultsAndPayout(params: {
     details: { payoutsCreated, distributePrizes: params.distributePrizes },
   });
 
+  const match = await Match.findById(params.matchId).populate<{ tournamentId: { slug: string } }>(
+    'tournamentId',
+    'slug'
+  );
+
   const userIds = result.entries.map((e) => e.userId.toString());
   await notifyManyUsers(userIds, {
     type: 'result',
     title: 'Match Results Published',
     message: 'Official match results and standings are now live.',
-    link: `/matches/${params.matchId}`,
+    link: `/tournaments/${match?.tournamentId?.slug ?? ''}`,
   });
 
   for (const entry of result.entries) {
@@ -179,7 +204,7 @@ export async function publishResultsAndPayout(params: {
         type: 'prize',
         title: 'Prize Credited!',
         message: `BDT ${entry.prizeAmount} has been credited to your wallet for Rank #${entry.rank}.`,
-        link: '/dashboard/wallet',
+        link: '/dashboard?tab=wallet',
       });
     }
   }

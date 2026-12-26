@@ -18,6 +18,25 @@ export async function ensureWallet(
   return created[0];
 }
 
+function assertSameTransaction(
+  ledger: IWalletLedger,
+  params: { userId: string; amount: number; type: LedgerEntryType },
+  direction: 'credit' | 'debit'
+): void {
+  if (
+    ledger.userId.toString() !== params.userId ||
+    ledger.amount !== params.amount ||
+    ledger.type !== params.type ||
+    ledger.direction !== direction
+  ) {
+    throw new AppError(
+      'Idempotency key was already used for a different transaction',
+      409,
+      'IDEMPOTENCY_CONFLICT'
+    );
+  }
+}
+
 export async function creditWallet(params: {
   userId: string;
   amount: number;
@@ -39,14 +58,12 @@ export async function creditWallet(params: {
     }).session(session ?? null);
 
     if (existingLedger) {
+      assertSameTransaction(existingLedger, params, 'credit');
       const wallet = await ensureWallet(params.userId, session);
       return { wallet, ledger: existingLedger, alreadyProcessed: true };
     }
 
     const wallet = await ensureWallet(params.userId, session);
-    const balanceBefore = wallet.availableBalance;
-    const balanceAfter = balanceBefore + params.amount;
-
     const updateFields: Record<string, number> = {
       availableBalance: params.amount,
     };
@@ -74,8 +91,8 @@ export async function creditWallet(params: {
           type: params.type,
           direction: 'credit',
           amount: params.amount,
-          balanceBefore,
-          balanceAfter,
+          balanceBefore: updatedWallet.availableBalance - params.amount,
+          balanceAfter: updatedWallet.availableBalance,
           idempotencyKey: params.idempotencyKey,
           referenceType: params.referenceType,
           referenceId: params.referenceId
@@ -121,6 +138,7 @@ export async function debitWallet(params: {
     }).session(session ?? null);
 
     if (existingLedger) {
+      assertSameTransaction(existingLedger, params, 'debit');
       const wallet = await ensureWallet(params.userId, session);
       return { wallet, ledger: existingLedger, alreadyProcessed: true };
     }

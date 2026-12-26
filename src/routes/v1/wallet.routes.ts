@@ -6,6 +6,7 @@ import { validateBody } from '../../middleware/validate';
 import { WalletLedger } from '../../models/WalletLedger';
 import { Payment } from '../../models/Payment';
 import { ensureWallet } from '../../services/walletService';
+import { assertTransactionIdUnused } from '../../services/paymentService';
 
 const router = Router();
 
@@ -36,7 +37,7 @@ router.post(
     z.object({
       amount: z.number().min(20).max(50000),
       provider: z.enum(['manual_bkash', 'manual_nagad', 'sslcommerz', 'bkash', 'nagad']),
-      gatewayTransactionId: z.string().min(4).max(60),
+      gatewayTransactionId: z.string().trim().toUpperCase().min(4).max(60),
       senderPhone: z.string().min(6).max(20).optional(),
     })
   ),
@@ -44,6 +45,7 @@ router.post(
     try {
       const { amount, provider, gatewayTransactionId, senderPhone } = req.body;
       const wallet = await ensureWallet(req.user!.id);
+      await assertTransactionIdUnused(gatewayTransactionId);
 
       const payment = await Payment.create({
         userId: req.user!.id,

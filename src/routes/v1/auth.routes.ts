@@ -163,13 +163,12 @@ router.post(
       if (!user) {
         throw new UnauthorizedError('Invalid credentials');
       }
-      if (user.status !== 'active') {
-        throw new AppError(`Account is ${user.status}`, 403, 'ACCOUNT_RESTRICTED');
-      }
-
       const valid = await bcrypt.compare(password, user.passwordHash);
       if (!valid) {
         throw new UnauthorizedError('Invalid credentials');
+      }
+      if (user.status !== 'active') {
+        throw new AppError(`Account is ${user.status}`, 403, 'ACCOUNT_RESTRICTED');
       }
 
       const accessToken = signAccessToken({
@@ -234,10 +233,14 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
     });
     const { token: newRefreshToken } = signRefreshToken(user._id.toString());
 
-    user.refreshTokenHashes = user.refreshTokenHashes
-      .filter((h) => h !== tokenHash)
-      .concat(hashToken(newRefreshToken));
-    await user.save();
+    // Atomic swap, so one refresh token can only be used once
+    const rotated = await User.updateOne(
+      { _id: user._id, refreshTokenHashes: tokenHash },
+      { $set: { 'refreshTokenHashes.$': hashToken(newRefreshToken) } }
+    );
+    if (rotated.modifiedCount !== 1) {
+      throw new UnauthorizedError('Invalid refresh token');
+    }
 
     res.json({
       success: true,
@@ -251,14 +254,16 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
   }
 });
 
-router.post('/logout', authenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+// Holding the refresh token is enough to revoke it, even after the access token expired
+router.post('/logout', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const refreshToken = req.body?.refreshToken as string | undefined;
-    if (refreshToken && req.user) {
+    const refreshToken = req.body?.refreshToken;
+    if (typeof refreshToken === 'string' && refreshToken) {
       const tokenHash = hashToken(refreshToken);
-      await User.findByIdAndUpdate(req.user.id, {
-        $pull: { refreshTokenHashes: tokenHash },
-      });
+      await User.updateOne(
+        { refreshTokenHashes: tokenHash },
+        { $pull: { refreshTokenHashes: tokenHash } }
+      );
     }
     res.json({ success: true, message: 'Logged out successfully' });
   } catch (err) {

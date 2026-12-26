@@ -5,7 +5,8 @@ import { Lobby } from '../../models/Lobby';
 import { authenticate, AuthenticatedRequest } from '../../middleware/auth';
 import { requireTournamentManager } from '../../middleware/rbac';
 import { validateBody } from '../../middleware/validate';
-import { NotFoundError } from '../../utils/errors';
+import { AppError, NotFoundError } from '../../utils/errors';
+import { cancelMatchRegistrations } from '../../services/registrationService';
 import { getMatchSlotSummary } from '../../services/slotService';
 import { recordAdminAction } from '../../services/auditService';
 import { emitToMatch } from '../../services/socketService';
@@ -83,6 +84,13 @@ router.post(
       const match = await Match.findById(req.params.id);
       if (!match) throw new NotFoundError('Match not found');
 
+      if (match.status === 'cancelled' && req.body.status !== 'cancelled') {
+        throw new AppError('A cancelled match cannot be reopened', 400, 'INVALID_STATE');
+      }
+      if (req.body.status === 'cancelled' && match.payoutsProcessed) {
+        throw new AppError('Prizes were already paid for this match', 400, 'INVALID_STATE');
+      }
+
       match.status = req.body.status;
       if (req.body.status === 'live' && !match.startedAt) {
         match.startedAt = new Date();
@@ -91,6 +99,10 @@ router.post(
         match.completedAt = new Date();
       }
       await match.save();
+      // Safe to repeat: already refunded registrations are skipped
+      if (match.status === 'cancelled') {
+        await cancelMatchRegistrations(match._id.toString(), req.user!.id);
+      }
 
       await recordAdminAction({
         actorId: req.user!.id,

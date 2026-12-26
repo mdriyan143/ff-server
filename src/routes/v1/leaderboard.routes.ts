@@ -17,6 +17,8 @@ router.get('/tournament/:tournamentId', async (req: Request, res: Response, next
 router.get('/players', async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const players = await UserProfile.find()
+      // Public endpoint: never expose phone or real name
+      .select('userId inGameName freeFireUid region avatarUrl stats')
       .populate('userId', 'username isVerified')
       .sort({ 'stats.totalPoints': -1, 'stats.wins': -1, 'stats.totalKills': -1 })
       .limit(100);

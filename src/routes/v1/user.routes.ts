@@ -49,7 +49,10 @@ router.get('/dashboard', authenticate, async (req: AuthenticatedRequest, res: Re
     const [profile, wallet, registrations] = await Promise.all([
       UserProfile.findOne({ userId: req.user!.id }),
       ensureWallet(req.user!.id),
-      Registration.find({ userId: req.user!.id })
+      Registration.find({
+        // Team mates on a roster need to see the match and its room details too
+        $or: [{ userId: req.user!.id }, { 'participants.userId': req.user!.id }],
+      })
         .populate('tournamentId', 'title slug bannerUrl tournamentType gameModeCode status startsAt')
         .populate('matchId', 'title scheduledAt status credentialReleaseTime map')
         .populate('lobbyId', 'name code')
@@ -69,6 +72,8 @@ router.get('/dashboard', authenticate, async (req: AuthenticatedRequest, res: Re
 router.get('/top-players', async (_req, res: Response, next: NextFunction) => {
   try {
     const profiles = await UserProfile.find()
+      // Public endpoint: never expose phone or real name
+      .select('userId inGameName freeFireUid region avatarUrl stats')
       .populate('userId', 'username isVerified')
       .sort({ 'stats.totalPoints': -1, 'stats.totalKills': -1 })
       .limit(50);

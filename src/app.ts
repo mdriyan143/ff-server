@@ -13,6 +13,10 @@ import v1Routes from './routes/v1';
 export function createApp() {
   const app = express();
 
+  // Flat query strings only, so ?status[$ne]=x cannot become a Mongo operator
+  app.set('query parser', 'simple');
+  app.set('trust proxy', env.TRUST_PROXY);
+
   app.use(helmet());
   app.use(
     cors({
