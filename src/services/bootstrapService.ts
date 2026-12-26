@@ -31,13 +31,15 @@ export async function upsertSuperAdmin(): Promise<string> {
     });
   }
 
+  // Game UIDs are unique and an earlier admin may hold the default one
+  const uidTaken = await UserProfile.exists({ freeFireUid: '100000000', userId: { $ne: admin._id } });
   await UserProfile.updateOne(
     { userId: admin._id },
     {
       $setOnInsert: {
         fullName: env.BOOTSTRAP_ADMIN_NAME,
         inGameName: 'FFBD_Admin',
-        freeFireUid: '100000000',
+        freeFireUid: uidTaken ? String(crypto.randomInt(100_000_000, 999_999_999)) : '100000000',
         region: 'BD',
       },
     },
@@ -58,7 +60,7 @@ export async function upsertSuperAdmin(): Promise<string> {
 
 /**
  * First-run setup for hosts where no command can be run (e.g. Vercel).
- * Does nothing to data that already exists.
+ * Leaves existing data alone, unless RESET_ADMIN=true asks to reset the admin.
  */
 export async function autoBootstrap(): Promise<void> {
   if (!env.BOOTSTRAP_ADMIN_PASSWORD) return;
@@ -68,10 +70,11 @@ export async function autoBootstrap(): Promise<void> {
     console.log('Created the default game modes.');
   }
 
-  if (await User.exists({ role: 'super_admin' })) return;
+  if (!env.RESET_ADMIN && (await User.exists({ role: 'super_admin' }))) return;
   if (!isUsableAdminPassword(env.BOOTSTRAP_ADMIN_PASSWORD)) {
-    console.warn('Admin not created: BOOTSTRAP_ADMIN_PASSWORD needs at least 12 characters.');
+    console.warn('Admin not set up: BOOTSTRAP_ADMIN_PASSWORD needs at least 12 characters.');
     return;
   }
-  console.log(`Created super_admin: ${await upsertSuperAdmin()}`);
+  console.log(`Super admin ready: ${await upsertSuperAdmin()}`);
+  if (env.RESET_ADMIN) console.warn('Remove RESET_ADMIN now, or the password resets on every start.');
 }

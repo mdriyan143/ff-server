@@ -45,6 +45,11 @@ const envSchema = z.object({
   BOOTSTRAP_ADMIN_EMAIL: z.string().email().default('admin@fftourbd.com'),
   BOOTSTRAP_ADMIN_PASSWORD: z.string().optional().default(''),
   BOOTSTRAP_ADMIN_NAME: z.string().default('Super Admin'),
+  // Temporary switch: reset the BOOTSTRAP_ADMIN_* account on the next start
+  RESET_ADMIN: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
 });
 
 const parsed = envSchema.safeParse(process.env);
