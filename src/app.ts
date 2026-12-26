@@ -7,6 +7,7 @@ import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env';
 import { swaggerDocument } from './config/swagger';
 import { connectDB, supportsTransactions } from './config/db';
+import { autoBootstrap } from './services/bootstrapService';
 import { apiRateLimiter } from './middleware/rateLimiter';
 import { errorHandler } from './middleware/errorHandler';
 import v1Routes from './routes/v1';
@@ -57,6 +58,8 @@ function ensureDatabase(): Promise<void> {
     if (env.NODE_ENV === 'production' && !(await supportsTransactions())) {
       throw new Error('Production requires a MongoDB replica set or Atlas cluster (transactions)');
     }
+    // A failed setup must not take the API down
+    await autoBootstrap().catch((err) => console.error('Automatic setup failed:', err));
   })().catch((err) => {
     ready = null; // try again on the next request
     throw err;
