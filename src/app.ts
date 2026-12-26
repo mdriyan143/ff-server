@@ -6,6 +6,7 @@ import cookieParser from 'cookie-parser';
 import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env';
 import { swaggerDocument } from './config/swagger';
+import { connectDB, supportsTransactions } from './config/db';
 import { apiRateLimiter } from './middleware/rateLimiter';
 import { errorHandler } from './middleware/errorHandler';
 import v1Routes from './routes/v1';
@@ -46,3 +47,39 @@ export function createApp() {
   app.use(errorHandler);
   return app;
 }
+
+let ready: Promise<void> | null = null;
+
+// Serverless hosts never run server.ts, so connect on the first request
+function ensureDatabase(): Promise<void> {
+  ready ??= (async () => {
+    await connectDB();
+    if (env.NODE_ENV === 'production' && !(await supportsTransactions())) {
+      throw new Error('Production requires a MongoDB replica set or Atlas cluster (transactions)');
+    }
+  })().catch((err) => {
+    ready = null; // try again on the next request
+    throw err;
+  });
+  return ready;
+}
+
+/** Vercel entry point: it needs a default export. server.ts uses createApp() instead. */
+const handler = express();
+handler.set('query parser', 'simple');
+handler.use(cors({ origin: env.CLIENT_URL, credentials: true }));
+handler.use(async (_req, res, next) => {
+  try {
+    await ensureDatabase();
+    next();
+  } catch (err) {
+    console.error('Database connection failed:', err);
+    res.status(503).json({
+      success: false,
+      error: { code: 'DATABASE_UNAVAILABLE', message: 'Database is unavailable' },
+    });
+  }
+});
+handler.use(createApp());
+
+export default handler;
