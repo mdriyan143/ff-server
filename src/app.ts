@@ -8,6 +8,7 @@ import { env } from './config/env';
 import { swaggerDocument } from './config/swagger';
 import { connectDB, supportsTransactions } from './config/db';
 import { autoBootstrap } from './services/bootstrapService';
+import { ensureSampleMatches } from './services/sampleService';
 import { apiRateLimiter } from './middleware/rateLimiter';
 import { errorHandler } from './middleware/errorHandler';
 import v1Routes from './routes/v1';
@@ -60,6 +61,9 @@ function ensureDatabase(): Promise<void> {
     }
     // A failed setup must not take the API down
     await autoBootstrap().catch((err) => console.error('Automatic setup failed:', err));
+    if (env.SEED_SAMPLE) {
+      await ensureSampleMatches().catch((err) => console.error('Sample matches failed:', err));
+    }
   })().catch((err) => {
     ready = null; // try again on the next request
     throw err;
