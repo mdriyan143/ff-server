@@ -43,7 +43,7 @@ const createTournamentSchema = z.object({
   registrationUnit: z.enum(['player', 'team']).optional(),
   region: z.string().default('Bangladesh / Asia'),
   map: z.string().default('Bermuda'),
-  organizerName: z.string().default('FF TOUR BD Official'),
+  organizerName: z.string().default('E SPORTS Hub Official'),
   sponsorName: z.string().optional(),
   isFeatured: z.boolean().default(false),
   isInviteOnly: z.boolean().default(false),

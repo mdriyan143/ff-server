@@ -146,7 +146,7 @@ export async function seedDatabaseIfEmpty() {
     { userId: admin._id },
     {
       userId: admin._id,
-      fullName: 'FF TOUR BD Super Admin',
+      fullName: 'E SPORTS Hub Super Admin',
       inGameName: 'FFBD_Marshal',
       freeFireUid: '100000001',
       region: 'BD',
@@ -253,7 +253,7 @@ export async function seedDatabaseIfEmpty() {
       teamSize: 4,
       registrationUnit: 'team',
       map: 'Bermuda',
-      organizerName: 'FF TOUR BD Esports',
+      organizerName: 'E SPORTS Hub Esports',
       sponsorName: 'bKash Esports Arena',
       isFeatured: true,
       waitingListEnabled: true,
@@ -355,7 +355,7 @@ export async function seedDatabaseIfEmpty() {
       teamSize: 1,
       registrationUnit: 'player',
       map: 'Bermuda',
-      organizerName: 'FF TOUR BD Community',
+      organizerName: 'E SPORTS Hub Community',
       isFeatured: true,
       allowManualSlotSelection: true,
       waitingListEnabled: true,
@@ -430,7 +430,7 @@ export async function seedDatabaseIfEmpty() {
       teamSize: 2,
       registrationUnit: 'team',
       map: 'Kalahari',
-      organizerName: 'FF TOUR BD Official',
+      organizerName: 'E SPORTS Hub Official',
       isFeatured: false,
       waitingListEnabled: true,
       totalCapacity: 24,
@@ -488,7 +488,7 @@ export async function seedDatabaseIfEmpty() {
 
   await Announcement.create([
     {
-      title: 'Welcome to FF TOUR BD — Season 1',
+      title: 'Welcome to E SPORTS Hub — Season 1',
       body: 'Registration is now open for the Dhaka Winter Major Championship (BDT 25,000 Guaranteed) and Daily Free Solo lobbies. Verify your Free Fire UID in your profile before joining!',
       scope: 'global',
       priority: 'important',
@@ -497,7 +497,7 @@ export async function seedDatabaseIfEmpty() {
     },
     {
       title: 'bKash & Nagad Wallet Deposits Active',
-      body: 'You can now top up your FF TOUR BD wallet and withdraw tournament winnings directly to bKash, Nagad, or Rocket.',
+      body: 'You can now top up your E SPORTS Hub wallet and withdraw tournament winnings directly to bKash, Nagad, or Rocket.',
       scope: 'global',
       priority: 'normal',
       isPinned: false,

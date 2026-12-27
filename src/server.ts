@@ -22,7 +22,7 @@ async function start() {
   initSocketIO(server);
 
   server.listen(env.PORT, () => {
-    console.log(`FF TOUR BD API running on http://localhost:${env.PORT}`);
+    console.log(`E SPORTS Hub API running on http://localhost:${env.PORT}`);
     console.log(`Swagger Docs available at http://localhost:${env.PORT}/api/docs`);
   });
 }

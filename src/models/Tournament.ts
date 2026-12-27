@@ -112,7 +112,7 @@ const tournamentSchema = new Schema<ITournament>(
     registrationUnit: { type: String, enum: ['player', 'team'], required: true },
     region: { type: String, default: 'Bangladesh / Asia' },
     map: { type: String, default: 'Bermuda' },
-    organizerName: { type: String, default: 'FF TOUR BD Official' },
+    organizerName: { type: String, default: 'E SPORTS Hub Official' },
     sponsorName: { type: String },
     isFeatured: { type: Boolean, default: false },
     isInviteOnly: { type: Boolean, default: false },

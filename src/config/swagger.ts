@@ -1,7 +1,7 @@
 export const swaggerDocument = {
   openapi: '3.0.3',
   info: {
-    title: 'FF TOUR BD API',
+    title: 'E SPORTS Hub API',
     version: '1.0.0',
     description:
       'Production-ready Free Fire Tournament Platform API for Bangladesh. Supports Solo/Duo/Squad/Clash Squad/Lone Wolf, multi-round championships, atomic slot booking, immutable wallet ledger, secure room credentials, and idempotent prize payouts.',
