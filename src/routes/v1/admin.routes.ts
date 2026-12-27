@@ -187,6 +187,13 @@ router.post(
   validateBody(z.object({ action: z.enum(['verify', 'reject']), note: z.string().optional() })),
   async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
+      // An online payment without a gateway reference was never confirmed as paid
+      if (
+        req.body.action === 'verify' &&
+        (await Payment.exists({ _id: req.params.id, provider: 'sslcommerz', gatewayTransactionId: null }))
+      ) {
+        throw new AppError('SSLCommerz has not confirmed this payment', 409, 'NOT_CONFIRMED');
+      }
       const payment = await settlePayment({
         paymentId: String(req.params.id),
         approved: req.body.action === 'verify',

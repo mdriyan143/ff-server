@@ -7,6 +7,7 @@ import { Payment } from '../../models/Payment';
 import { Registration } from '../../models/Registration';
 import { AppError, NotFoundError } from '../../utils/errors';
 import { settlePayment, assertTransactionIdUnused } from '../../services/paymentService';
+import { startDeposit, confirmDeposit, abandonDeposit } from '../../services/sslcommerzService';
 import { env } from '../../config/env';
 
 const router = Router();
@@ -17,7 +18,7 @@ router.post(
   validateBody(
     z.object({
       registrationId: z.string(),
-      provider: z.enum(['sslcommerz', 'bkash', 'nagad', 'manual_bkash', 'manual_nagad']),
+      provider: z.enum(['bkash', 'nagad', 'manual_bkash', 'manual_nagad']),
       gatewayTransactionId: z.string().trim().toUpperCase().min(4).max(60).optional(),
       senderPhone: z.string().optional(),
     })
@@ -59,6 +60,58 @@ router.post(
     }
   }
 );
+
+router.post(
+  '/sslcommerz/init',
+  authenticate,
+  validateBody(z.object({ amount: z.number().int().min(20).max(50000) })),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const apiBaseUrl = `${req.protocol}://${req.get('host')}`;
+      const url = await startDeposit(req.user!.id, req.body.amount, apiBaseUrl);
+      res.status(201).json({ success: true, data: { url } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+const field = (value: unknown) => (typeof value === 'string' ? value : '');
+
+// SSLCommerz posts the player's browser here, so answer with a redirect to the website
+const backToSite = (res: Response, result: string) =>
+  res.redirect(303, `${env.CLIENT_URL}/dashboard?tab=wallet&payment=${result}`);
+
+router.post('/sslcommerz/success', async (req: Request, res: Response) => {
+  try {
+    backToSite(res, await confirmDeposit(field(req.body.tran_id), field(req.body.val_id)));
+  } catch (err) {
+    console.error('SSLCommerz confirmation failed:', err);
+    backToSite(res, 'review');
+  }
+});
+
+router.post(['/sslcommerz/fail', '/sslcommerz/cancel'], async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    await abandonDeposit(field(req.body.tran_id));
+    backToSite(res, req.path.endsWith('cancel') ? 'cancelled' : 'failed');
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Server to server notice, in case the player closes the page before returning
+router.post('/sslcommerz/ipn', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const status = field(req.body.status);
+    if (status === 'VALID' || status === 'VALIDATED') {
+      await confirmDeposit(field(req.body.tran_id), field(req.body.val_id));
+    }
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Server-side gateway callback (e.g. relayed SSLCommerz IPN / bKash webhook).
 // Never callable by players: requires the shared secret in the x-callback-secret header.
