@@ -49,7 +49,7 @@ export async function publishRoomDetails(params: {
       type: 'room_details',
       title: 'Room Details Available',
       message: `Room credentials for ${match.title} are scheduled for release at ${match.credentialReleaseTime.toISOString()}.`,
-      link: '/dashboard',
+      link: '/matches',
     }
   );
 

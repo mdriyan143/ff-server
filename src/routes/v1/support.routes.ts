@@ -4,10 +4,160 @@ import { z } from 'zod';
 import { authenticate, AuthenticatedRequest } from '../../middleware/auth';
 import { requireModerator } from '../../middleware/rbac';
 import { validateBody } from '../../middleware/validate';
-import { SupportTicket } from '../../models/SupportTicket';
+import { SupportTicket, ISupportTicket } from '../../models/SupportTicket';
+import { User } from '../../models/User';
+import { recordAdminAction } from '../../services/auditService';
+import { createNotification } from '../../services/notificationService';
 import { ForbiddenError, NotFoundError } from '../../utils/errors';
 
 const router = Router();
+
+/*
+ * Chat view: everything a player and the staff wrote to each other, oldest first.
+ * Messages are still stored in tickets, so older tickets show up in the same chat.
+ */
+const chatBody = z.object({ message: z.string().trim().min(1).max(1000) });
+
+const toChat = (tickets: ISupportTicket[]) =>
+  tickets
+    .flatMap((t) => t.messages)
+    .map((m) => ({ senderRole: m.senderRole, message: m.message, createdAt: m.createdAt }))
+    .sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt))
+    .slice(-200);
+
+async function addToChat(userId: string, senderId: string, senderRole: 'player' | 'staff', message: string) {
+  const entry = { senderId, senderRole, message, createdAt: new Date() };
+  const updated = await SupportTicket.findOneAndUpdate(
+    { userId, status: { $ne: 'closed' } },
+    { $push: { messages: entry }, $set: { status: senderRole === 'player' ? 'open' : 'in_review' } },
+    { sort: { updatedAt: -1 } }
+  );
+  if (updated) return;
+  await SupportTicket.create({
+    ticketCode: 'TKT-' + crypto.randomBytes(4).toString('hex').toUpperCase(),
+    userId,
+    category: 'other',
+    subject: 'Support chat',
+    status: senderRole === 'player' ? 'open' : 'in_review',
+    messages: [entry],
+  });
+}
+
+const chatOf = async (userId: string) => toChat(await SupportTicket.find({ userId }));
+
+router.get('/chat', authenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await chatOf(req.user!.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  '/chat',
+  authenticate,
+  validateBody(chatBody),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      await addToChat(req.user!.id, req.user!.id, 'player', req.body.message);
+      res.status(201).json({ success: true, data: await chatOf(req.user!.id) });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get('/inbox', authenticate, requireModerator, async (_req, res: Response, next: NextFunction) => {
+  try {
+    const rows = await SupportTicket.aggregate([
+      { $unwind: '$messages' },
+      { $sort: { 'messages.createdAt': 1 } },
+      { $group: { _id: '$userId', last: { $last: '$messages' } } },
+      { $sort: { 'last.createdAt': -1 } },
+      { $limit: 100 },
+    ]);
+    const users = await User.find({ _id: { $in: rows.map((r) => r._id) } }).select('username email');
+    const byId = new Map(users.map((u) => [u._id.toString(), u]));
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        userId: r._id,
+        username: byId.get(String(r._id))?.username ?? 'Deleted user',
+        email: byId.get(String(r._id))?.email ?? '',
+        lastMessage: r.last.message,
+        lastAt: r.last.createdAt,
+        needsReply: r.last.senderRole === 'player',
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const userParam = (req: AuthenticatedRequest) => {
+  const id = String(req.params.userId);
+  if (!/^[a-f0-9]{24}$/i.test(id)) throw new NotFoundError('Conversation not found');
+  return id;
+};
+
+router.get(
+  '/inbox/:userId',
+  authenticate,
+  requireModerator,
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      res.json({ success: true, data: await chatOf(userParam(req)) });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/inbox/:userId',
+  authenticate,
+  requireModerator,
+  validateBody(chatBody),
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const userId = userParam(req);
+      if (!(await User.exists({ _id: userId }))) throw new NotFoundError('User not found');
+      await addToChat(userId, req.user!.id, 'staff', req.body.message);
+      await createNotification({
+        userId,
+        type: 'support',
+        title: 'Support replied',
+        message: req.body.message.slice(0, 120),
+        link: '/support',
+      });
+      res.status(201).json({ success: true, data: await chatOf(userId) });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.delete(
+  '/inbox/:userId',
+  authenticate,
+  requireModerator,
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const userId = userParam(req);
+      const { deletedCount } = await SupportTicket.deleteMany({ userId });
+      await recordAdminAction({
+        actorId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'DELETE_SUPPORT_HISTORY',
+        entityType: 'User',
+        entityId: userId,
+      });
+      res.json({ success: true, data: { deletedCount } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 router.get('/my', authenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {

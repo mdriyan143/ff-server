@@ -53,11 +53,11 @@ router.get('/dashboard', authenticate, async (req: AuthenticatedRequest, res: Re
         // Team mates on a roster need to see the match and its room details too
         $or: [{ userId: req.user!.id }, { 'participants.userId': req.user!.id }],
       })
-        .populate('tournamentId', 'title slug bannerUrl tournamentType gameModeCode status startsAt')
+        .populate('tournamentId', 'title slug bannerUrl tournamentType gameModeCode status startsAt entryFee entryFeeUnit totalPrizePool teamSize')
         .populate('matchId', 'title scheduledAt status credentialReleaseTime map')
         .populate('lobbyId', 'name code')
         .sort({ createdAt: -1 })
-        .limit(20),
+        .limit(50),
     ]);
 
     res.json({
