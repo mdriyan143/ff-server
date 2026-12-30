@@ -23,6 +23,9 @@ import { AppError, ConflictError, UnauthorizedError } from '../../utils/errors';
 
 const router = Router();
 
+/** MongoDB comparison that ignores upper and lower case. */
+const ANY_CASE = { locale: 'en', strength: 2 };
+
 /** Issues a new token pair and keeps the five most recent sessions. */
 async function sendSession(res: Response, user: IUser, profile: unknown, status = 200, extra: object = {}) {
   const accessToken = signAccessToken({
@@ -79,7 +82,8 @@ router.post(
       const existingUser = await User.findOne({
         $or: [{ email: body.email.toLowerCase() }, { username: body.username }],
       });
-      if (existingUser) {
+      // "Rafi" and "rafi" must not be two different players
+      if (existingUser || (await User.exists({ username: body.username }).collation(ANY_CASE))) {
         throw new ConflictError('Email or username is already registered');
       }
 
@@ -101,9 +105,15 @@ router.post(
     try {
       const { emailOrUsername, password } = req.body as z.infer<typeof loginSchema>;
       const identifier = emailOrUsername.trim();
-      const user = await User.findOne({
+      const secrets = '+passwordHash +refreshTokenHashes';
+      let user = await User.findOne({
         $or: [{ email: identifier.toLowerCase() }, { username: identifier }],
-      }).select('+passwordHash +refreshTokenHashes');
+      }).select(secrets);
+      if (!user) {
+        // Phone keyboards capitalise the first letter. Only when exactly one name fits
+        const matches = await User.find({ username: identifier }).collation(ANY_CASE).limit(2).select(secrets);
+        if (matches.length === 1) user = matches[0];
+      }
 
       if (!user) {
         throw new UnauthorizedError('Invalid credentials');
