@@ -2,22 +2,54 @@ import { Router, Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { User } from '../../models/User';
+import { IUser, User } from '../../models/User';
 import { UserProfile } from '../../models/UserProfile';
 import { validateBody } from '../../middleware/validate';
 import { authenticate, AuthenticatedRequest } from '../../middleware/auth';
-import { authRateLimiter } from '../../middleware/rateLimiter';
+import { authRateLimiter, loginRateLimiter } from '../../middleware/rateLimiter';
+import { env } from '../../config/env';
+import { verifyGoogleCredential } from '../../services/googleAuthService';
+import { createPlayer } from '../../services/playerService';
 import {
   hashToken,
+  isTokenError,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
 } from '../../utils/jwt';
 import { AppError, ConflictError, UnauthorizedError } from '../../utils/errors';
-import { ensureWallet, creditWallet } from '../../services/walletService';
-import { runInTransaction } from '../../utils/transactions';
 
 const router = Router();
+
+/** Issues a new token pair and keeps the five most recent sessions. */
+async function sendSession(res: Response, user: IUser, profile: unknown, status = 200) {
+  const accessToken = signAccessToken({
+    sub: user._id.toString(),
+    role: user.role,
+    username: user.username,
+  });
+  const { token: refreshToken } = signRefreshToken(user._id.toString());
+
+  user.refreshTokenHashes = [...(user.refreshTokenHashes || []).slice(-4), hashToken(refreshToken)];
+  user.lastLoginAt = new Date();
+  await user.save();
+
+  res.status(status).json({
+    success: true,
+    data: {
+      accessToken,
+      refreshToken,
+      user: {
+        id: user._id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        referralCode: user.referralCode,
+        profile,
+      },
+    },
+  });
+}
 
 const registerSchema = z.object({
   username: z.string().min(3).max(30).regex(/^[a-zA-Z0-9_]+$/),
@@ -48,98 +80,10 @@ router.post(
         throw new ConflictError('Email or username is already registered');
       }
 
-      const existingUid = await UserProfile.findOne({ freeFireUid: body.freeFireUid });
-      if (existingUid) {
-        throw new ConflictError('This Free Fire UID is already linked to an account');
-      }
-
-      let referredByUserId: string | undefined;
-      if (body.referralCode) {
-        const referrer = await User.findOne({
-          referralCode: body.referralCode.toUpperCase(),
-        });
-        if (referrer) {
-          referredByUserId = referrer._id.toString();
-        }
-      }
-
       const passwordHash = await bcrypt.hash(body.password, 12);
-      const myReferralCode =
-        body.username.slice(0, 4).toUpperCase() +
-        crypto.randomBytes(2).toString('hex').toUpperCase();
+      const { user, profile } = await createPlayer({ ...body, passwordHash });
 
-      const { user, profile } = await runInTransaction(async (session) => {
-        const [createdUser] = await User.create(
-          [
-            {
-              username: body.username,
-              email: body.email.toLowerCase(),
-              passwordHash,
-              role: 'player',
-              status: 'active',
-              referralCode: myReferralCode,
-              referredBy: referredByUserId,
-            },
-          ],
-          { session: session ?? undefined }
-        );
-
-        const [createdProfile] = await UserProfile.create(
-          [
-            {
-              userId: createdUser._id,
-              inGameName: body.inGameName,
-              freeFireUid: body.freeFireUid,
-              phone: body.phone,
-              region: 'BD',
-            },
-          ],
-          { session: session ?? undefined }
-        );
-
-        await ensureWallet(createdUser._id.toString(), session);
-
-        if (referredByUserId) {
-          await creditWallet({
-            userId: referredByUserId,
-            amount: 10,
-            type: 'referral_bonus',
-            idempotencyKey: `referral:${createdUser._id.toString()}`,
-            description: `Referral bonus for inviting ${createdUser.username}`,
-            referenceType: 'User',
-            referenceId: createdUser._id.toString(),
-            session,
-          });
-        }
-
-        return { user: createdUser, profile: createdProfile };
-      });
-
-      const accessToken = signAccessToken({
-        sub: user._id.toString(),
-        role: user.role,
-        username: user.username,
-      });
-      const { token: refreshToken } = signRefreshToken(user._id.toString());
-      user.refreshTokenHashes = [hashToken(refreshToken)];
-      user.lastLoginAt = new Date();
-      await user.save();
-
-      res.status(201).json({
-        success: true,
-        data: {
-          accessToken,
-          refreshToken,
-          user: {
-            id: user._id,
-            username: user.username,
-            email: user.email,
-            role: user.role,
-            referralCode: user.referralCode,
-            profile,
-          },
-        },
-      });
+      await sendSession(res, user, profile, 201);
     } catch (err) {
       next(err);
     }
@@ -148,16 +92,14 @@ router.post(
 
 router.post(
   '/login',
-  authRateLimiter,
+  loginRateLimiter,
   validateBody(loginSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { emailOrUsername, password } = req.body as z.infer<typeof loginSchema>;
+      const identifier = emailOrUsername.trim();
       const user = await User.findOne({
-        $or: [
-          { email: emailOrUsername.toLowerCase() },
-          { username: emailOrUsername },
-        ],
+        $or: [{ email: identifier.toLowerCase() }, { username: identifier }],
       }).select('+passwordHash +refreshTokenHashes');
 
       if (!user) {
@@ -171,37 +113,92 @@ router.post(
         throw new AppError(`Account is ${user.status}`, 403, 'ACCOUNT_RESTRICTED');
       }
 
-      const accessToken = signAccessToken({
-        sub: user._id.toString(),
-        role: user.role,
-        username: user.username,
+      await sendSession(res, user, await UserProfile.findOne({ userId: user._id }));
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// The website asks which sign-in options to show
+router.get('/config', (_req: Request, res: Response) => {
+  res.json({ success: true, data: { googleClientId: env.GOOGLE_CLIENT_ID || null } });
+});
+
+const googleSchema = z.object({
+  credential: z.string().min(20).max(4096),
+  // Needed once, to connect Google to an account that was made with a password
+  password: z.string().min(1).max(100).optional(),
+  // Needed once, to create a new player
+  inGameName: z.string().trim().min(2).max(40).optional(),
+  freeFireUid: z.string().regex(/^[0-9]{6,15}$/, 'Free Fire UID must be 6-15 digits').optional(),
+  referralCode: z.string().max(30).optional(),
+});
+
+async function freeUsername(email: string): Promise<string> {
+  const base = email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20);
+  const name = base.length >= 3 ? base : 'player';
+  if (name === base && !(await User.exists({ username: name }))) return name;
+  return `${name}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+router.post(
+  '/google',
+  loginRateLimiter,
+  validateBody(googleSchema),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = req.body as z.infer<typeof googleSchema>;
+      const google = await verifyGoogleCredential(body.credential);
+
+      const fields = '+googleId +passwordHash +refreshTokenHashes';
+      const user = ((await User.findOne({ googleId: google.googleId }).select(fields)) ??
+        (await User.findOne({ email: google.email }).select(fields))) as IUser | null;
+
+      if (user) {
+        // Staff accounts control money and matches: password sign-in only
+        if (user.role !== 'player') {
+          throw new AppError('Staff accounts must sign in with a password', 403, 'GOOGLE_NOT_ALLOWED');
+        }
+        if (user.status !== 'active') {
+          throw new AppError(`Account is ${user.status}`, 403, 'ACCOUNT_RESTRICTED');
+        }
+        if (user.googleId !== google.googleId) {
+          if (user.googleId) {
+            throw new ConflictError('This email is connected to a different Google account');
+          }
+          // Registration does not verify emails, so a matching email alone proves nothing:
+          // whoever made this account must also know its password
+          if (!body.password) {
+            throw new AppError(
+              'This email already has an account. Enter its password to connect Google.',
+              409,
+              'PASSWORD_REQUIRED'
+            );
+          }
+          if (!(await bcrypt.compare(body.password, user.passwordHash))) {
+            throw new UnauthorizedError('Wrong password');
+          }
+          user.googleId = google.googleId;
+        }
+        return await sendSession(res, user, await UserProfile.findOne({ userId: user._id }));
+      }
+
+      if (!body.inGameName || !body.freeFireUid) {
+        return res.json({ success: true, data: { needsProfile: true, email: google.email } });
+      }
+
+      const created = await createPlayer({
+        username: await freeUsername(google.email),
+        email: google.email,
+        // Random and never shown: this account signs in with Google
+        passwordHash: await bcrypt.hash(crypto.randomBytes(48).toString('hex'), 12),
+        googleId: google.googleId,
+        inGameName: body.inGameName,
+        freeFireUid: body.freeFireUid,
+        referralCode: body.referralCode,
       });
-      const { token: refreshToken } = signRefreshToken(user._id.toString());
-
-      user.refreshTokenHashes = [
-        ...(user.refreshTokenHashes || []).slice(-4),
-        hashToken(refreshToken),
-      ];
-      user.lastLoginAt = new Date();
-      await user.save();
-
-      const profile = await UserProfile.findOne({ userId: user._id });
-
-      res.json({
-        success: true,
-        data: {
-          accessToken,
-          refreshToken,
-          user: {
-            id: user._id,
-            username: user.username,
-            email: user.email,
-            role: user.role,
-            referralCode: user.referralCode,
-            profile,
-          },
-        },
-      });
+      await sendSession(res, created.user, created.profile, 201);
     } catch (err) {
       next(err);
     }
@@ -250,7 +247,8 @@ router.post('/refresh', async (req: Request, res: Response, next: NextFunction) 
       },
     });
   } catch (err) {
-    next(new UnauthorizedError('Invalid or expired refresh token'));
+    // Only a bad token ends the session; a server problem can be retried
+    next(isTokenError(err) ? new UnauthorizedError('Invalid or expired refresh token') : err);
   }
 });
 

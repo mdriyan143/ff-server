@@ -14,6 +14,7 @@ export interface IUser extends Document {
   username: string;
   email: string;
   passwordHash: string;
+  googleId?: string;
   role: UserRole;
   status: UserStatus;
   isVerified: boolean;
@@ -45,6 +46,13 @@ const userSchema = new Schema<IUser>(
     passwordHash: {
       type: String,
       required: true,
+      select: false,
+    },
+    // Google's permanent account id, set once the player uses Google sign-in
+    googleId: {
+      type: String,
+      unique: true,
+      sparse: true,
       select: false,
     },
     role: {

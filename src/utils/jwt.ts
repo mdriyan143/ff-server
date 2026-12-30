@@ -39,3 +39,8 @@ export function verifyRefreshToken(token: string): RefreshTokenPayload {
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
+
+/** True for a bad or expired token, false for any other failure. */
+export function isTokenError(err: unknown): boolean {
+  return err instanceof jwt.JsonWebTokenError || (err as Error)?.name === 'CastError';
+}

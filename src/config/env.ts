@@ -23,6 +23,8 @@ const envSchema = z.object({
     .optional(),
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+  // OAuth web client ID; Google sign-in stays off while empty
+  GOOGLE_CLIENT_ID: z.string().trim().optional().default(''),
   CLOUDINARY_CLOUD_NAME: z.string().optional().default(''),
   CLOUDINARY_API_KEY: z.string().optional().default(''),
   CLOUDINARY_API_SECRET: z.string().optional().default(''),

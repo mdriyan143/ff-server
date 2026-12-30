@@ -5,6 +5,7 @@ import { validateBody } from '../../middleware/validate';
 import { UserProfile } from '../../models/UserProfile';
 import { Registration } from '../../models/Registration';
 import { ensureWallet } from '../../services/walletService';
+import { AppError } from '../../utils/errors';
 
 const router = Router();
 
@@ -35,8 +36,12 @@ router.patch(
       const profile = await UserProfile.findOneAndUpdate(
         { userId: req.user!.id },
         { $set: req.body },
-        { new: true, upsert: true }
+        // Without both of these a new profile would have no game UID
+        { new: true, upsert: Boolean(req.body.inGameName && req.body.freeFireUid), runValidators: true }
       );
+      if (!profile) {
+        throw new AppError('Enter your in-game name and Free Fire UID', 400, 'PROFILE_REQUIRED');
+      }
       res.json({ success: true, data: profile });
     } catch (err) {
       next(err);

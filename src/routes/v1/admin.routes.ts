@@ -144,6 +144,10 @@ router.patch(
   async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const { reason, ...updates } = req.body;
+      // Otherwise the last super admin can lock everyone out
+      if (req.params.id === req.user!.id && (updates.role || updates.status)) {
+        throw new AppError('You cannot change your own role or status', 400, 'OWN_ACCOUNT');
+      }
       const user = await User.findByIdAndUpdate(
         req.params.id,
         // Suspending or banning also ends the user's sessions

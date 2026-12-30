@@ -108,6 +108,10 @@ router.post(
       const { inGameName, freeFireUid, role } = req.body as z.infer<typeof addMemberSchema>;
       const linkedProfile = await UserProfile.findOne({ freeFireUid });
 
+      if (await TeamMember.exists({ teamId: team._id, freeFireUid, status: 'active' })) {
+        throw new AppError('This player is already in the team', 409, 'ALREADY_MEMBER');
+      }
+
       // Upsert so a previously removed member can be added again
       const member = await TeamMember.findOneAndUpdate(
         { teamId: team._id, freeFireUid, status: { $ne: 'active' } },
@@ -164,6 +168,10 @@ router.post(
 
       const profile = await UserProfile.findOne({ userId: req.user!.id });
       if (!profile) throw new AppError('Complete player profile first', 400, 'PROFILE_REQUIRED');
+
+      if (await TeamMember.exists({ teamId: team._id, freeFireUid: profile.freeFireUid, status: 'active' })) {
+        throw new AppError('You are already in this team', 409, 'ALREADY_MEMBER');
+      }
 
       const activeCount = await TeamMember.countDocuments({
         teamId: team._id,

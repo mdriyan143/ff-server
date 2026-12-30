@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
-import { verifyAccessToken } from '../utils/jwt';
+import { isTokenError, verifyAccessToken } from '../utils/jwt';
 import { UnauthorizedError } from '../utils/errors';
 import { User, UserRole } from '../models/User';
 
@@ -43,11 +43,8 @@ export async function authenticate(
     };
     next();
   } catch (err) {
-    if (err instanceof UnauthorizedError) {
-      next(err);
-    } else {
-      next(new UnauthorizedError('Invalid or expired access token'));
-    }
+    // A database failure must not look like a bad token, or the app logs the player out
+    next(isTokenError(err) ? new UnauthorizedError('Invalid or expired access token') : err);
   }
 }
 
