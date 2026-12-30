@@ -10,6 +10,8 @@ import { authRateLimiter, loginRateLimiter } from '../../middleware/rateLimiter'
 import { env } from '../../config/env';
 import { verifyGoogleCredential } from '../../services/googleAuthService';
 import { createPlayer } from '../../services/playerService';
+import { emailEnabled } from '../../services/emailService';
+import { requestPasswordReset, resetPassword } from '../../services/passwordResetService';
 import {
   hashToken,
   isTokenError,
@@ -22,7 +24,7 @@ import { AppError, ConflictError, UnauthorizedError } from '../../utils/errors';
 const router = Router();
 
 /** Issues a new token pair and keeps the five most recent sessions. */
-async function sendSession(res: Response, user: IUser, profile: unknown, status = 200) {
+async function sendSession(res: Response, user: IUser, profile: unknown, status = 200, extra: object = {}) {
   const accessToken = signAccessToken({
     sub: user._id.toString(),
     role: user.role,
@@ -39,6 +41,7 @@ async function sendSession(res: Response, user: IUser, profile: unknown, status 
     data: {
       accessToken,
       refreshToken,
+      ...extra,
       user: {
         id: user._id,
         username: user.username,
@@ -122,18 +125,60 @@ router.post(
 
 // The website asks which sign-in options to show
 router.get('/config', (_req: Request, res: Response) => {
-  res.json({ success: true, data: { googleClientId: env.GOOGLE_CLIENT_ID || null } });
+  res.json({
+    success: true,
+    data: { googleClientId: env.GOOGLE_CLIENT_ID || null, passwordReset: emailEnabled() },
+  });
 });
+
+router.post(
+  '/forgot-password',
+  authRateLimiter,
+  validateBody(z.object({ email: z.string().trim().email().max(254) })),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!emailEnabled()) {
+        throw new AppError('Password reset by email is not set up', 503, 'EMAIL_DISABLED');
+      }
+      // The same answer whether or not the address has an account
+      try {
+        await requestPasswordReset(req.body.email);
+      } catch (err) {
+        console.error('Password reset email failed:', err);
+      }
+      res.json({ success: true, data: { sent: true } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/reset-password',
+  authRateLimiter,
+  validateBody(z.object({ token: z.string().regex(/^[a-f0-9]{64}$/), password: z.string().min(8).max(100) })),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      await resetPassword(req.body.token, req.body.password);
+      res.json({ success: true, data: { reset: true } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 const googleSchema = z.object({
   credential: z.string().min(20).max(4096),
-  // Needed once, to connect Google to an account that was made with a password
+  // Only asked when Google does not run the mailbox (not Gmail or Workspace)
   password: z.string().min(1).max(100).optional(),
   // Needed once, to create a new player
   inGameName: z.string().trim().min(2).max(40).optional(),
   freeFireUid: z.string().regex(/^[0-9]{6,15}$/, 'Free Fire UID must be 6-15 digits').optional(),
   referralCode: z.string().max(30).optional(),
 });
+
+// Random and never shown: such an account signs in with Google until a password is reset
+const randomPasswordHash = () => bcrypt.hash(crypto.randomBytes(48).toString('hex'), 12);
 
 async function freeUsername(email: string): Promise<string> {
   const base = email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20);
@@ -163,25 +208,35 @@ router.post(
         if (user.status !== 'active') {
           throw new AppError(`Account is ${user.status}`, 403, 'ACCOUNT_RESTRICTED');
         }
+        let passwordCleared = false;
         if (user.googleId !== google.googleId) {
           if (user.googleId) {
             throw new ConflictError('This email is connected to a different Google account');
           }
-          // Registration does not verify emails, so a matching email alone proves nothing:
-          // whoever made this account must also know its password
-          if (!body.password) {
-            throw new AppError(
-              'This email already has an account. Enter its password to connect Google.',
-              409,
-              'PASSWORD_REQUIRED'
-            );
-          }
-          if (!(await bcrypt.compare(body.password, user.passwordHash))) {
-            throw new UnauthorizedError('Wrong password');
+          if (google.ownsEmail) {
+            // Registration never verified this email, so someone else may have set the
+            // password. The mailbox owner takes over: old password and sessions stop working
+            user.passwordHash = await randomPasswordHash();
+            user.refreshTokenHashes = [];
+            user.resetTokenHash = undefined;
+            user.resetTokenExpires = undefined;
+            passwordCleared = true;
+          } else {
+            if (!body.password) {
+              throw new AppError(
+                'This email already has an account. Enter its password to connect Google.',
+                409,
+                'PASSWORD_REQUIRED'
+              );
+            }
+            if (!(await bcrypt.compare(body.password, user.passwordHash))) {
+              throw new UnauthorizedError('Wrong password');
+            }
           }
           user.googleId = google.googleId;
         }
-        return await sendSession(res, user, await UserProfile.findOne({ userId: user._id }));
+        const profile = await UserProfile.findOne({ userId: user._id });
+        return await sendSession(res, user, profile, 200, { passwordCleared });
       }
 
       if (!body.inGameName || !body.freeFireUid) {
@@ -191,8 +246,7 @@ router.post(
       const created = await createPlayer({
         username: await freeUsername(google.email),
         email: google.email,
-        // Random and never shown: this account signs in with Google
-        passwordHash: await bcrypt.hash(crypto.randomBytes(48).toString('hex'), 12),
+        passwordHash: await randomPasswordHash(),
         googleId: google.googleId,
         inGameName: body.inGameName,
         freeFireUid: body.freeFireUid,

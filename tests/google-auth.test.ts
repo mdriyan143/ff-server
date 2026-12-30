@@ -80,10 +80,12 @@ describe('Google sign-in (no database)', () => {
     expect((await post(app)).status).toBe(403);
   });
 
-  it('will not connect to a password account without its password', async () => {
+  const other = { ...identity, email: 'rafi@example.com' };
+
+  it('asks for the password when Google does not run the mailbox', async () => {
     const { app, User } = await load();
-    googleSays(identity);
-    const user = await account();
+    googleSays(other);
+    const user = await account({ email: 'rafi@example.com' });
     lookups(User, null, user);
     expect((await post(app)).body.error.code).toBe('PASSWORD_REQUIRED');
     lookups(User, null, user);
@@ -92,19 +94,32 @@ describe('Google sign-in (no database)', () => {
     expect(user.googleId).toBeUndefined();
   });
 
-  it('connects with the right password and starts a session', async () => {
+  it('connects such an account with the right password and keeps that password', async () => {
     const { app, User, UserProfile } = await load();
-    googleSays(identity);
-    const user = await account();
-    const find = lookups(User, null, user);
+    googleSays(other);
+    const user = await account({ email: 'rafi@example.com' });
+    lookups(User, null, user);
     vi.spyOn(UserProfile, 'findOne').mockResolvedValue(null as never);
     const res = await post(app, { password: 'secret-pass' });
-    expect(res.status).toBe(200);
-    expect(res.body.data.accessToken).toBeTruthy();
+    expect(res.body.data.passwordCleared).toBe(false);
+    expect(await bcrypt.compare('secret-pass', user.passwordHash)).toBe(true);
     expect(user.googleId).toBe('g-1');
-    expect(user.refreshTokenHashes).toHaveLength(1);
-    expect(find.mock.calls[1][0]).toEqual({ email: 'rafi@gmail.com' });
   });
+
+  it('lets a Gmail owner in without a password, and locks out the old one', async () => {
+    const { app, User, UserProfile } = await load();
+    googleSays(identity);
+    const user = await account({ refreshTokenHashes: ['someone-elses-session'] });
+    const find = lookups(User, null, user);
+    vi.spyOn(UserProfile, 'findOne').mockResolvedValue(null as never);
+    const res = await post(app);
+    expect(res.status).toBe(200);
+    expect(res.body.data.passwordCleared).toBe(true);
+    expect(await bcrypt.compare('secret-pass', user.passwordHash)).toBe(false);
+    expect(user.refreshTokenHashes).toHaveLength(1);
+    expect(user.refreshTokenHashes).not.toContain('someone-elses-session');
+    expect(find.mock.calls[1][0]).toEqual({ email: 'rafi@gmail.com' });
+  }, 20000);
 
   it('asks a new player for game details before creating anything', async () => {
     const { app, User } = await load();

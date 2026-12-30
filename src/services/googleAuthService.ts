@@ -8,6 +8,8 @@ export interface GoogleIdentity {
   googleId: string;
   email: string;
   name: string;
+  /** Google runs this mailbox (Gmail or Workspace), so it proves who owns the address now. */
+  ownsEmail: boolean;
 }
 
 /** Checks the ID token's signature, issuer, audience and expiry with Google's public keys. */
@@ -31,5 +33,11 @@ export async function verifyGoogleCredential(credential: string): Promise<Google
     throw new UnauthorizedError('Your Google email is not verified');
   }
 
-  return { googleId: payload.sub, email: payload.email.toLowerCase(), name: payload.name ?? '' };
+  const email = payload.email.toLowerCase();
+  return {
+    googleId: payload.sub,
+    email,
+    name: payload.name ?? '',
+    ownsEmail: email.endsWith('@gmail.com') || Boolean(payload.hd),
+  };
 }

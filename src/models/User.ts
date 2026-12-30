@@ -15,6 +15,8 @@ export interface IUser extends Document {
   email: string;
   passwordHash: string;
   googleId?: string;
+  resetTokenHash?: string;
+  resetTokenExpires?: Date;
   role: UserRole;
   status: UserStatus;
   isVerified: boolean;
@@ -53,6 +55,17 @@ const userSchema = new Schema<IUser>(
       type: String,
       unique: true,
       sparse: true,
+      select: false,
+    },
+    // Only the hash of the emailed reset token is stored
+    resetTokenHash: {
+      type: String,
+      index: true,
+      sparse: true,
+      select: false,
+    },
+    resetTokenExpires: {
+      type: Date,
       select: false,
     },
     role: {
