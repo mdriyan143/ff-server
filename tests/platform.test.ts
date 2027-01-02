@@ -13,6 +13,8 @@ import { Wallet } from '../src/models/Wallet';
 import { PrizePayout } from '../src/models/PrizePayout';
 import { AdminActivityLog } from '../src/models/AdminActivityLog';
 import { creditWallet, ensureWallet } from '../src/services/walletService';
+import { Payment } from '../src/models/Payment';
+import { settlePayment } from '../src/services/paymentService';
 
 const app = createApp();
 
@@ -499,7 +501,15 @@ describe('FF TOUR BD — Critical Tournament, Slot, Wallet, Room & Payout Workfl
     expect(previewRes.status).toBe(200);
     // Rank 1 (12 placement + 5 kills = 17)
     expect(previewRes.body.data.entries[0].totalPoints).toBe(17);
-    expect(previewRes.body.data.entries[0].prizeAmount).toBe(300);
+    // A qualifier pays nothing: the prize pool belongs to the final
+    expect(previewRes.body.data.entries[0].prizeAmount).toBe(0);
+
+    // Nobody can skip the qualifiers and register straight into the final
+    const skip = await request(app)
+      .post('/api/v1/registrations')
+      .set('Authorization', `Bearer ${player3Token}`)
+      .send({ matchId: finalMatchId });
+    expect(skip.body.error.code).toBe('QUALIFIERS_ONLY');
 
     await request(app)
       .post(`/api/v1/results/match/${qualifierMatchId}/draft`)
@@ -513,21 +523,27 @@ describe('FF TOUR BD — Critical Tournament, Slot, Wallet, Room & Payout Workfl
       .set('Authorization', `Bearer ${superAdminToken}`)
       .send({ distributePrizes: true });
     expect(pub1.status).toBe(200);
-    expect(pub1.body.data.payoutsCreated).toBe(2);
+    expect(pub1.body.data.payoutsCreated).toBe(0);
 
-    // Retry publish -> must NOT credit twice!
-    const pub2 = await request(app)
-      .post(`/api/v1/results/match/${qualifierMatchId}/publish`)
+    // The final pays, and only once
+    const finalEntries = [
+      { registrationId: advRes.body.data[0]._id, rank: 1, kills: 4 },
+    ];
+    await request(app)
+      .post(`/api/v1/results/match/${finalMatchId}/draft`)
       .set('Authorization', `Bearer ${superAdminToken}`)
-      .send({ distributePrizes: true });
-    expect(pub2.status).toBe(200);
-    expect(pub2.body.data.payoutsCreated).toBe(0);
+      .send({ entries: finalEntries });
+    const publishFinal = () =>
+      request(app)
+        .post(`/api/v1/results/match/${finalMatchId}/publish`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ distributePrizes: true });
+    expect((await publishFinal()).body.data.payoutsCreated).toBe(1);
+    expect((await publishFinal()).body.data.payoutsCreated).toBe(0);
 
     const p1WalletAfter = await Wallet.findOne({ userId: player1Id });
     expect(p1WalletAfter!.availableBalance).toBe(p1WalletBefore!.availableBalance + 300);
-
-    const payoutRecords = await PrizePayout.find({ matchId: qualifierMatchId });
-    expect(payoutRecords.length).toBe(2);
+    expect((await PrizePayout.find({ matchId: finalMatchId })).length).toBe(1);
 
     // 11 & 12. Audit log & user notifications exist
     const logs = await AdminActivityLog.find({ entityId: qualifierMatchId });
@@ -538,5 +554,31 @@ describe('FF TOUR BD — Critical Tournament, Slot, Wallet, Room & Payout Workfl
       .set('Authorization', `Bearer ${player1Token}`);
     expect(notifRes.status).toBe(200);
     expect(notifRes.body.data.items.length).toBeGreaterThan(0);
+  });
+
+  it('pays the referral bonus only after the invited player pays, and only once', async () => {
+    const referrer = await User.findById(player1Id);
+    const balance = async () => (await Wallet.findOne({ userId: player1Id }))!.availableBalance;
+    const before = await balance();
+    const friend = await request(app).post('/api/v1/auth/register').send({
+      username: 'invited_one',
+      email: 'invited@test.bd',
+      password: 'Password123!',
+      inGameName: 'BD_Friend',
+      freeFireUid: '300000099',
+      referralCode: referrer!.referralCode,
+    });
+    expect(await balance()).toBe(before);
+
+    for (const trx of ['REFTRX001', 'REFTRX002']) {
+      const dep = await request(app)
+        .post('/api/v1/wallet/deposit-request')
+        .set('Authorization', `Bearer ${friend.body.data.accessToken}`)
+        .send({ amount: 50, provider: 'manual_bkash', gatewayTransactionId: trx });
+      const payment = await Payment.findOne({ userId: friend.body.data.user.id, gatewayTransactionId: trx });
+      expect(dep.status).toBeLessThan(300);
+      await settlePayment({ paymentId: payment!._id.toString(), approved: true });
+    }
+    expect(await balance()).toBe(before + 10);
   });
 });

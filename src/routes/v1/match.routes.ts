@@ -1,9 +1,10 @@
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { Match } from '../../models/Match';
 import { Lobby } from '../../models/Lobby';
-import { authenticate, AuthenticatedRequest } from '../../middleware/auth';
-import { requireTournamentManager } from '../../middleware/rbac';
+import { Tournament } from '../../models/Tournament';
+import { authenticate, optionalAuthenticate, AuthenticatedRequest } from '../../middleware/auth';
+import { ADMIN_ROLES, requireTournamentManager } from '../../middleware/rbac';
 import { validateBody } from '../../middleware/validate';
 import { AppError, NotFoundError } from '../../utils/errors';
 import { cancelMatchRegistrations } from '../../services/registrationService';
@@ -13,11 +14,18 @@ import { emitToMatch } from '../../services/socketService';
 
 const router = Router();
 
-router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+const HIDDEN = ['draft', 'archived'];
+const isStaff = (req: AuthenticatedRequest) => Boolean(req.user && ADMIN_ROLES.includes(req.user.role));
+
+router.get('/', optionalAuthenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {
     const filter: Record<string, unknown> = {};
-    if (req.query.tournamentId) filter.tournamentId = req.query.tournamentId;
-    if (req.query.status) filter.status = req.query.status;
+    if (typeof req.query.tournamentId === 'string') filter.tournamentId = req.query.tournamentId;
+    if (typeof req.query.status === 'string') filter.status = req.query.status;
+    if (!isStaff(req)) {
+      const hidden = await Tournament.find({ status: { $in: HIDDEN } }).distinct('_id');
+      if (hidden.length) filter.$and = [{ tournamentId: { $nin: hidden } }];
+    }
 
     const matches = await Match.find(filter)
       .populate('tournamentId', 'title slug tournamentType gameModeCode entryFee totalPrizePool')
@@ -37,11 +45,14 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
   }
 });
 
-router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/:id', optionalAuthenticate, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
   try {
     // roomId and roomPassword have select: false in schema
     const match = await Match.findById(req.params.id).populate('tournamentId');
-    if (!match) throw new NotFoundError('Match not found');
+    const parent = match?.tournamentId as unknown as { status?: string } | null | undefined;
+    if (!match || (!isStaff(req) && HIDDEN.includes(parent?.status ?? ''))) {
+      throw new NotFoundError('Match not found');
+    }
 
     const [lobbies, slotSummary] = await Promise.all([
       Lobby.find({ matchId: match._id }).sort({ code: 1 }),

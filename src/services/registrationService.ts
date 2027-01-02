@@ -15,6 +15,7 @@ import {
   releaseExpiredReservations,
   releaseSlotByRegistration,
 } from './slotService';
+import { stagePosition } from './stageService';
 import { debitWallet, creditWallet } from './walletService';
 import { createNotification } from './notificationService';
 import { emitToMatch } from './socketService';
@@ -53,6 +54,14 @@ export async function registerForMatch(
       400,
       'REGISTRATION_CLOSED'
     );
+  }
+
+  // Later stages are filled only by advancing players from the stage before
+  if (!(await stagePosition(tournament._id, match.stageId)).isFirst) {
+    throw new AppError('Players enter this stage by qualifying', 403, 'QUALIFIERS_ONLY');
+  }
+  if (tournament.isInviteOnly) {
+    throw new AppError('This tournament is invite only', 403, 'INVITE_ONLY');
   }
 
   const now = new Date();
@@ -204,6 +213,33 @@ export async function registerForMatch(
     const regId = new mongoose.Types.ObjectId();
     const isWalletPayment = isPaid && input.paymentMethod !== 'reserve_for_gateway';
     const isGatewayReserve = isPaid && input.paymentMethod === 'reserve_for_gateway';
+
+    // Registrations for one tournament take turns, so the limits checked above still hold
+    if (session) {
+      await Tournament.collection.updateOne(
+        { _id: tournament._id },
+        { $inc: { registrationSeq: 1 } },
+        { session }
+      );
+      const mine = await Registration.countDocuments({
+          tournamentId: tournament._id,
+          userId: new mongoose.Types.ObjectId(input.userId),
+          status: { $in: activeStatuses },
+        }).session(session);
+      const uidUsed = await Registration.exists({
+          matchId: match._id,
+          status: { $in: activeStatuses },
+          'participants.freeFireUid': { $in: finalParticipants.map((p) => p.freeFireUid) },
+        }).session(session);
+      if (mine >= tournament.maxRegistrationsPerAccount) {
+        throw new ConflictError(
+          `Maximum ${tournament.maxRegistrationsPerAccount} registration(s) allowed per account`
+        );
+      }
+      if (uidUsed) {
+        throw new ConflictError('One of these Free Fire UIDs is already registered for this match');
+      }
+    }
 
     const targetSlotStatus = isGatewayReserve ? 'reserved' : 'booked';
     const reservedUntil = isGatewayReserve

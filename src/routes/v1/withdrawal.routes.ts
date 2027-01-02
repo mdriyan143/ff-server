@@ -29,7 +29,7 @@ router.post(
   authenticate,
   validateBody(
     z.object({
-      amount: z.number().min(50).max(50000),
+      amount: z.number().min(50).max(50000).multipleOf(0.01),
       method: z.enum(['bkash', 'nagad', 'rocket', 'bank']),
       accountNumber: z.string().min(6).max(30),
       accountName: z.string().max(80).optional(),

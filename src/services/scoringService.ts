@@ -4,6 +4,7 @@ import { Tournament } from '../models/Tournament';
 import { Registration } from '../models/Registration';
 import { MatchResult, IMatchResult, IMatchResultEntry } from '../models/MatchResult';
 import { AppError, NotFoundError } from '../utils/errors';
+import { stagePosition } from './stageService';
 
 export interface RawResultInput {
   registrationId: string;
@@ -128,8 +129,11 @@ export async function previewOrSaveDraftResults(params: {
   const prizeByPos = new Map(
     tournament.prizeDistribution.map((p) => [p.position, p.amount])
   );
+  // Only the last stage pays prizes; earlier stages only decide who advances
+  const { isLast } = await stagePosition(tournament._id, match.stageId);
+  const mvpPrize = isLast ? tournament.mvpAwardAmount : 0;
   for (const entry of computedEntries) {
-    if (!entry.isDisqualified) {
+    if (isLast && !entry.isDisqualified) {
       entry.prizeAmount = prizeByPos.get(entry.rank) ?? 0;
     }
   }
@@ -147,7 +151,7 @@ export async function previewOrSaveDraftResults(params: {
     existing.mvpRegistrationId = params.mvpRegistrationId
       ? new mongoose.Types.ObjectId(params.mvpRegistrationId)
       : undefined;
-    existing.mvpPrizeAmount = tournament.mvpAwardAmount;
+    existing.mvpPrizeAmount = mvpPrize;
     existing.revision += 1;
     if (params.editReason) existing.editReason = params.editReason;
     await existing.save();
@@ -161,7 +165,7 @@ export async function previewOrSaveDraftResults(params: {
       mvpRegistrationId: params.mvpRegistrationId
         ? new mongoose.Types.ObjectId(params.mvpRegistrationId)
         : undefined,
-      mvpPrizeAmount: tournament.mvpAwardAmount,
+      mvpPrizeAmount: mvpPrize,
       status: 'draft',
     });
   }

@@ -2,10 +2,10 @@ import crypto from 'crypto';
 import { IUser, User } from '../models/User';
 import { UserProfile } from '../models/UserProfile';
 import { ConflictError } from '../utils/errors';
-import { ensureWallet, creditWallet } from './walletService';
+import { ensureWallet } from './walletService';
 import { runInTransaction } from '../utils/transactions';
 
-/** Creates a player with profile and wallet, and pays the referral bonus. */
+/** Creates a player with profile and wallet. */
 export async function createPlayer(input: {
   username: string;
   email: string;
@@ -59,19 +59,6 @@ export async function createPlayer(input: {
     );
 
     await ensureWallet(user._id.toString(), session);
-
-    if (referredBy) {
-      await creditWallet({
-        userId: referredBy,
-        amount: 10,
-        type: 'referral_bonus',
-        idempotencyKey: `referral:${user._id.toString()}`,
-        description: `Referral bonus for inviting ${user.username}`,
-        referenceType: 'User',
-        referenceId: user._id.toString(),
-        session,
-      });
-    }
 
     return { user: user as IUser, profile };
   });

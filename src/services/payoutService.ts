@@ -1,9 +1,11 @@
+import { Registration } from '../models/Registration';
 import mongoose from 'mongoose';
 import { Match } from '../models/Match';
 import { MatchResult } from '../models/MatchResult';
 import { PrizePayout } from '../models/PrizePayout';
 import { UserProfile } from '../models/UserProfile';
 import { AppError, NotFoundError } from '../utils/errors';
+import { stagePosition } from './stageService';
 import { runInTransaction } from '../utils/transactions';
 import { creditWallet } from './walletService';
 import { notifyManyUsers, createNotification } from './notificationService';
@@ -38,6 +40,24 @@ export async function publishResultsAndPayout(params: {
       throw new AppError('This match was cancelled', 400, 'MATCH_CANCELLED');
     }
 
+    const { isLast } = await stagePosition(match.tournamentId, match.stageId, session);
+
+    // A player cancelled (and refunded) after the draft was saved must not be paid
+    if (matchResult.status !== 'published') {
+      const stillIn = await Registration.countDocuments({
+        _id: { $in: matchResult.entries.map((e) => e.registrationId) },
+        matchId: match._id,
+        status: { $in: ['confirmed', 'checked_in'] },
+      }).session(session ?? null);
+      if (stillIn !== matchResult.entries.length) {
+        throw new AppError(
+          'A player in these results is no longer registered. Save the draft again.',
+          409,
+          'STALE_DRAFT'
+        );
+      }
+    }
+
     // Stats count every ranked player once, not only prize winners
     if (matchResult.status !== 'published') {
       for (const entry of matchResult.entries) {
@@ -64,7 +84,7 @@ export async function publishResultsAndPayout(params: {
     match.status = 'results_published';
     match.resultsPublishedAt = new Date();
 
-    if (params.distributePrizes && !match.payoutsProcessed) {
+    if (params.distributePrizes && isLast && !match.payoutsProcessed) {
       for (const entry of matchResult.entries) {
         if (entry.isDisqualified || entry.prizeAmount <= 0) continue;
 
@@ -170,6 +190,9 @@ export async function publishResultsAndPayout(params: {
       match.payoutsProcessed = true;
       match.status = 'completed';
     }
+
+    // An earlier stage has nothing to pay, so publishing its results completes it
+    if (!isLast) match.status = 'completed';
 
     await match.save({ session: session ?? undefined });
     return matchResult;

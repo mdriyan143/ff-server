@@ -105,15 +105,24 @@ router.post('/:id/check-in', authenticate, async (req: AuthenticatedRequest, res
     if (reg.status !== 'confirmed') {
       throw new AppError('Only confirmed registrations can check in', 400, 'INVALID_STATE');
     }
-    reg.status = 'checked_in';
-    reg.checkedInAt = new Date();
-    await reg.save();
-
-    if (reg.slotId) {
-      await Slot.findByIdAndUpdate(reg.slotId, { $set: { status: 'checked_in' } });
+    // Matching on the old status stops a cancel (with its refund) being overwritten
+    const updated = await Registration.findOneAndUpdate(
+      { _id: reg._id, status: 'confirmed' },
+      { $set: { status: 'checked_in', checkedInAt: new Date() } },
+      { new: true }
+    );
+    if (!updated) {
+      throw new AppError('Only confirmed registrations can check in', 400, 'INVALID_STATE');
     }
 
-    res.json({ success: true, data: reg });
+    if (updated.slotId) {
+      await Slot.updateOne(
+        { _id: updated.slotId, registrationId: updated._id },
+        { $set: { status: 'checked_in' } }
+      );
+    }
+
+    res.json({ success: true, data: updated });
   } catch (err) {
     next(err);
   }
@@ -130,8 +139,14 @@ router.post(
       if (reg.status !== 'pending_approval') {
         throw new AppError('Registration is not awaiting approval', 400, 'INVALID_STATE');
       }
-      reg.status = 'confirmed';
-      await reg.save();
+      const approved = await Registration.findOneAndUpdate(
+        { _id: reg._id, status: 'pending_approval' },
+        { $set: { status: 'confirmed' } },
+        { new: true }
+      );
+      if (!approved) {
+        throw new AppError('Registration is not awaiting approval', 400, 'INVALID_STATE');
+      }
 
       await recordAdminAction({
         actorId: req.user!.id,
@@ -141,7 +156,7 @@ router.post(
         entityId: reg._id.toString(),
       });
 
-      res.json({ success: true, data: reg });
+      res.json({ success: true, data: approved });
     } catch (err) {
       next(err);
     }

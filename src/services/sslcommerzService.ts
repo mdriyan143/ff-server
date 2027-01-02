@@ -111,7 +111,7 @@ export async function confirmDeposit(tranId: string, valId: string): Promise<Gat
   const gatewayTransactionId = (data.bank_tran_id || tranId).toUpperCase();
 
   // An earlier fail or cancel callback must not block money that was really paid
-  await Payment.updateOne({ _id: payment._id, status: 'failed' }, { status: 'pending' });
+  await Payment.updateOne({ _id: payment._id, status: 'failed', verifiedBy: null }, { status: 'pending' });
 
   if (String(data.risk_level) === '1') {
     // Left for a finance admin to approve or reject

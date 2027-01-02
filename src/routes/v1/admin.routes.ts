@@ -239,7 +239,7 @@ router.post(
     z.object({
       userId: z.string(),
       direction: z.enum(['credit', 'debit']),
-      amount: z.number().positive(),
+      amount: z.number().positive().multipleOf(0.01),
       reason: z.string().min(3),
       idempotencyKey: z.string().min(4),
     })

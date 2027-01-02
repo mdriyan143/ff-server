@@ -2,6 +2,7 @@ import { Payment, IPayment } from '../models/Payment';
 import { AppError, NotFoundError } from '../utils/errors';
 import { runInTransaction } from '../utils/transactions';
 import { creditWallet } from './walletService';
+import { payReferralBonus } from './referralService';
 import { confirmPendingPaymentRegistration } from './registrationService';
 import { createNotification } from './notificationService';
 import { emitToMatch } from './socketService';
@@ -91,6 +92,12 @@ export async function settlePayment(params: {
   const { payment, matchId, toWallet } = outcome;
   if (matchId) {
     emitToMatch(matchId, 'match:slots_updated', await getMatchSlotSummary(matchId));
+  }
+  if (params.approved) {
+    // The payment is already settled, so a bonus problem must not turn it into an error
+    await payReferralBonus(payment.userId.toString()).catch((err) =>
+      console.error('Referral bonus failed:', err)
+    );
   }
   await createNotification({
     userId: payment.userId.toString(),

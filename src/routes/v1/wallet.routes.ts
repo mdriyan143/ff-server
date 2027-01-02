@@ -35,7 +35,7 @@ router.post(
   authenticate,
   validateBody(
     z.object({
-      amount: z.number().min(20).max(50000),
+      amount: z.number().min(20).max(50000).multipleOf(0.01),
       provider: z.enum(['manual_bkash', 'manual_nagad', 'bkash', 'nagad']),
       gatewayTransactionId: z.string().trim().toUpperCase().min(4).max(60),
       senderPhone: z.string().min(6).max(20).optional(),
