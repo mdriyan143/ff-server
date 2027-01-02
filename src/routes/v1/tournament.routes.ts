@@ -131,7 +131,7 @@ router.get('/', optionalAuthenticate, async (req: Request, res: Response, next: 
     const [tournaments, total] = await Promise.all([
       Tournament.find(filter)
         .populate('gameModeId', 'name code category teamSize registrationUnit')
-        .sort({ isFeatured: -1, startsAt: 1 })
+        .sort({ isFeatured: -1, startsAt: -1 })
         .skip((pageNum - 1) * limitNum)
         .limit(limitNum),
       Tournament.countDocuments(filter),
